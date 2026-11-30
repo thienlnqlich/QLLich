@@ -3,7 +3,6 @@ import express, { type Request, type Response } from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { createServer as createViteServer } from 'vite';
 import {
   execQuery,
   getVietnamDateString,
@@ -99,20 +98,30 @@ async function checkTeacherOverlap(
   return null;
 }
 
-async function startServer() {
-  await initDatabase();
-  await ensureEnvAdminBootstrap();
-  await runDailyAlertChecks().catch((err) => {
-    console.error('Initial alert check warning:', err);
-  });
+let initPromise: Promise<void> | null = null;
+function ensureInitialized(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await initDatabase();
+      await ensureEnvAdminBootstrap();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
 
-  // Periodic background check every 15 minutes
-  setInterval(() => {
-    runDailyAlertChecks().catch((err) => console.error('Periodic alert check failed:', err));
-  }, 15 * 60 * 1000);
-
-  const app = express();
-  app.use(express.json({ limit: '20mb' }));
+export const app = express();
+app.use(express.json({ limit: '20mb' }));
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
   // ==================== HEALTH ====================
   app.get('/api/health', async (_req: Request, res: Response) => {
@@ -2036,8 +2045,20 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // ==================== VITE / STATIC ====================
+// ==================== SERVER STARTUP (LOCAL / NODE) ====================
+async function startServer() {
+  await ensureInitialized();
+  await runDailyAlertChecks().catch((err) => {
+    console.error('Initial alert check warning:', err);
+  });
+
+  // Periodic background check every 15 minutes
+  setInterval(() => {
+    runDailyAlertChecks().catch((err) => console.error('Periodic alert check failed:', err));
+  }, 15 * 60 * 1000);
+
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2058,7 +2079,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;
