@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { AlertTriangle, CheckCircle2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { apiFetch, formatVnd, getDaysRemaining } from '../lib/api';
 import type { Teacher, TeacherType, UserRole } from '../types';
 
@@ -7,16 +7,19 @@ interface TeachersPageProps {
   teachers: Teacher[];
   userRole: UserRole;
   onRefresh: () => void;
+  onRemoveTeachers?: (ids: number[]) => void;
 }
 
-export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProps) {
+export function TeachersPage({ teachers, userRole, onRefresh, onRemoveTeachers }: TeachersPageProps) {
   const canDelete = userRole === 'admin' || userRole === 'hr_manager';
 
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'main' | 'assistant' | 'expiring' | 'active'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Teacher | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [listError, setListError] = useState('');
 
   const [fullName, setFullName] = useState('');
   const [teacherType, setTeacherType] = useState<TeacherType>('main');
@@ -113,9 +116,37 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
   };
 
   const handleDelete = async (id: number) => {
-    await apiFetch(`/api/teachers/${id}`, { method: 'DELETE' });
-    setConfirmDeleteId(null);
-    onRefresh();
+    setListError('');
+    setSelectedIds((prev) => prev.filter((x) => x !== id));
+    onRemoveTeachers?.([id]);
+    try {
+      await apiFetch(`/api/teachers/${id}`, { method: 'DELETE' });
+      void onRefresh();
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : 'Không thể xóa nhân sự.');
+      void onRefresh();
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    setListError('');
+    setBulkDeleting(true);
+    const idsToDelete = [...selectedIds];
+    setSelectedIds([]);
+    onRemoveTeachers?.(idsToDelete);
+    try {
+      await apiFetch('/api/teachers/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: idsToDelete }),
+      });
+      void onRefresh();
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : 'Không thể xóa hàng loạt nhân sự.');
+      void onRefresh();
+    } finally {
+      setBulkDeleting(false);
+    }
   };
 
   const isDocExpiring = (t: Teacher) => {
@@ -142,6 +173,23 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
     if (filterMode === 'active') return t.status === 'active';
     return true;
   });
+
+  const filteredIds = filtered.map((t) => t.id);
+  const selectedFilteredCount = selectedIds.filter((id) => filteredIds.includes(id)).length;
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((t) => selectedIds.includes(t.id));
+
+  const toggleSelectOne = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
 
   const renderExpiryCell = (dateStr: string | null) => {
     if (!dateStr) return <span className="text-slate-400">Chưa cập nhật</span>;
@@ -263,12 +311,59 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
         </div>
       </div>
 
+      {listError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+          {listError}
+        </div>
+      )}
+
+      {canDelete && selectedFilteredCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5">
+          <span className="text-xs font-semibold text-red-900">
+            Đã chọn {selectedFilteredCount} nhân sự (GV chính / Trợ giảng)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Bỏ chọn
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={handleBulkDelete}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {bulkDeleting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              Xóa nhanh {selectedIds.length} nhân sự
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
               <tr>
+                {canDelete && (
+                  <th className="w-10 px-3 py-3">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      title="Chọn tất cả"
+                      className="rounded border-slate-300 text-teal-700"
+                    />
+                  </th>
+                )}
                 <th className="px-4 py-3 font-semibold">Giáo viên / Trợ giảng</th>
                 <th className="px-4 py-3 font-semibold">Vai trò</th>
                 <th className="px-4 py-3 font-semibold">Quốc tịch</th>
@@ -282,7 +377,7 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-slate-500">
+                  <td colSpan={canDelete ? 9 : 8} className="px-4 py-8 text-center text-sm text-slate-500">
                     Không tìm thấy hồ sơ giáo viên / trợ giảng phù hợp.
                   </td>
                 </tr>
@@ -291,6 +386,16 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
                   const isAssistant = t.teacher_type === 'assistant';
                   return (
                   <tr key={t.id} className="hover:bg-slate-50/70">
+                    {canDelete && (
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(t.id)}
+                          onChange={() => toggleSelectOne(t.id)}
+                          className="rounded border-slate-300 text-teal-700"
+                        />
+                      </td>
+                    )}
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{t.full_name}</div>
                       <div className="text-xs text-slate-500">
@@ -350,24 +455,14 @@ export function TeachersPage({ teachers, userRole, onRefresh }: TeachersPageProp
                           <Pencil className="h-4 w-4" />
                         </button>
                         {canDelete && (
-                          confirmDeleteId === t.id ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(t.id)}
-                              className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                            >
-                              Xác nhận
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(t.id)}
-                              title="Xóa giáo viên"
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(t.id)}
+                            title={isAssistant ? 'Xóa nhanh trợ giảng' : 'Xóa nhanh giáo viên'}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         )}
                       </div>
                     </td>

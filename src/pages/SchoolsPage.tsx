@@ -3,6 +3,7 @@ import {
   Building2,
   ExternalLink,
   FileUp,
+  Loader2,
   MapPin,
   Pencil,
   Phone,
@@ -20,6 +21,8 @@ interface SchoolsPageProps {
   classes: ClassItem[];
   userRole: UserRole;
   onRefresh: () => void;
+  onRemoveSchools?: (ids: number[]) => void;
+  onRemoveClasses?: (ids: number[]) => void;
   onOpenPdfImport: () => void;
 }
 
@@ -28,15 +31,25 @@ export function SchoolsPage({
   classes,
   userRole,
   onRefresh,
+  onRemoveSchools,
+  onRemoveClasses,
   onOpenPdfImport,
 }: SchoolsPageProps) {
   const canEditSchools = userRole === 'admin' || userRole === 'hr_manager';
   const canDeleteSchool = userRole === 'admin';
+  const canDeleteClass = userRole === 'admin' || userRole === 'hr_manager';
 
   const [selectedSchoolId, setSelectedSchoolId] = useState<number | null>(schools[0]?.id ?? null);
   const [schoolModalOpen, setSchoolModalOpen] = useState(false);
   const [editingSchool, setEditingSchool] = useState<School | null>(null);
   const [confirmDeleteSchoolId, setConfirmDeleteSchoolId] = useState<number | null>(null);
+
+  // Bulk delete state for schools & classes
+  const [selectedSchoolIds, setSelectedSchoolIds] = useState<number[]>([]);
+  const [bulkDeletingSchools, setBulkDeletingSchools] = useState(false);
+  const [selectedClassIds, setSelectedClassIds] = useState<number[]>([]);
+  const [bulkDeletingClasses, setBulkDeletingClasses] = useState(false);
+  const [schoolListError, setSchoolListError] = useState('');
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
@@ -117,13 +130,41 @@ export function SchoolsPage({
   };
 
   const handleDeleteSchool = async (id: number) => {
+    setSchoolListError('');
+    setConfirmDeleteSchoolId(null);
+    setSelectedSchoolIds((prev) => prev.filter((x) => x !== id));
+    if (selectedSchoolId === id) setSelectedSchoolId(null);
+    onRemoveSchools?.([id]);
     try {
       await apiFetch(`/api/schools/${id}`, { method: 'DELETE' });
-      setConfirmDeleteSchoolId(null);
-      if (selectedSchoolId === id) setSelectedSchoolId(null);
-      onRefresh();
+      void onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể xóa trường.');
+      setSchoolListError(err instanceof Error ? err.message : 'Không thể xóa trường.');
+      void onRefresh();
+    }
+  };
+
+  const handleBulkDeleteSchools = async () => {
+    if (selectedSchoolIds.length === 0) return;
+    setSchoolListError('');
+    setBulkDeletingSchools(true);
+    const idsToDelete = [...selectedSchoolIds];
+    setSelectedSchoolIds([]);
+    if (selectedSchoolId && idsToDelete.includes(selectedSchoolId)) {
+      setSelectedSchoolId(null);
+    }
+    onRemoveSchools?.(idsToDelete);
+    try {
+      await apiFetch('/api/schools/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: idsToDelete }),
+      });
+      void onRefresh();
+    } catch (err) {
+      setSchoolListError(err instanceof Error ? err.message : 'Không thể xóa hàng loạt trường.');
+      void onRefresh();
+    } finally {
+      setBulkDeletingSchools(false);
     }
   };
 
@@ -171,8 +212,73 @@ export function SchoolsPage({
   };
 
   const handleDeleteClass = async (id: number) => {
-    await apiFetch(`/api/classes/${id}`, { method: 'DELETE' });
-    onRefresh();
+    setClassError('');
+    setSelectedClassIds((prev) => prev.filter((x) => x !== id));
+    onRemoveClasses?.([id]);
+    try {
+      await apiFetch(`/api/classes/${id}`, { method: 'DELETE' });
+      void onRefresh();
+    } catch (err) {
+      setClassError(err instanceof Error ? err.message : 'Không thể xóa lớp.');
+      void onRefresh();
+    }
+  };
+
+  const handleBulkDeleteClasses = async () => {
+    if (selectedClassIds.length === 0) return;
+    setClassError('');
+    setBulkDeletingClasses(true);
+    const idsToDelete = [...selectedClassIds];
+    setSelectedClassIds([]);
+    onRemoveClasses?.(idsToDelete);
+    try {
+      await apiFetch('/api/classes/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: idsToDelete }),
+      });
+      void onRefresh();
+    } catch (err) {
+      setClassError(err instanceof Error ? err.message : 'Không thể xóa hàng loạt lớp.');
+      void onRefresh();
+    } finally {
+      setBulkDeletingClasses(false);
+    }
+  };
+
+  const toggleSchoolCheck = (id: number) => {
+    setSelectedSchoolIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const allSchoolsSelected =
+    schools.length > 0 && schools.every((s) => selectedSchoolIds.includes(s.id));
+
+  const toggleAllSchools = () => {
+    if (allSchoolsSelected) {
+      setSelectedSchoolIds([]);
+    } else {
+      setSelectedSchoolIds(schools.map((s) => s.id));
+    }
+  };
+
+  const activeSchoolClassIds = schoolClasses.map((c) => c.id);
+  const selectedActiveClassIds = selectedClassIds.filter((id) => activeSchoolClassIds.includes(id));
+  const allActiveClassesSelected =
+    schoolClasses.length > 0 && schoolClasses.every((c) => selectedClassIds.includes(c.id));
+
+  const toggleClassCheck = (id: number) => {
+    setSelectedClassIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleAllActiveClasses = () => {
+    if (allActiveClassesSelected) {
+      setSelectedClassIds((prev) => prev.filter((id) => !activeSchoolClassIds.includes(id)));
+    } else {
+      setSelectedClassIds((prev) => Array.from(new Set([...prev, ...activeSchoolClassIds])));
+    }
   };
 
   return (
@@ -209,6 +315,41 @@ export function SchoolsPage({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Schools List */}
         <div className="space-y-3 lg:col-span-5">
+          {canDeleteSchool && schools.length > 0 && (
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={allSchoolsSelected}
+                  onChange={toggleAllSchools}
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Chọn tất cả trường ({schools.length})</span>
+              </label>
+              {selectedSchoolIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkDeletingSchools}
+                  onClick={handleBulkDeleteSchools}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {bulkDeletingSchools ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Xóa nhanh {selectedSchoolIds.length} trường
+                </button>
+              )}
+            </div>
+          )}
+
+          {schoolListError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {schoolListError}
+            </div>
+          )}
+
           {schools.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
               Chưa có trường học nào. Hãy bấm &ldquo;Thêm mới trường&rdquo; hoặc nhập từ file PDF.
@@ -216,6 +357,7 @@ export function SchoolsPage({
           ) : (
             schools.map((s) => {
               const isSelected = activeSchool?.id === s.id;
+              const isChecked = selectedSchoolIds.includes(s.id);
               const safeUrl = getSafeExternalUrl(s.map_link);
               return (
                 <div
@@ -228,14 +370,25 @@ export function SchoolsPage({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Building2 className="h-4 w-4 shrink-0 text-teal-700" />
-                        <h3 className="truncate font-display text-sm font-bold text-slate-900">{s.name}</h3>
-                      </div>
-                      <div className="mt-1 text-xs text-slate-500">
-                        {s.code ? `${s.code} · ` : ''}
-                        <span className="font-mono-num">{s.class_count ?? 0}</span> lớp học
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      {canDeleteSchool && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSchoolCheck(s.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-0.5 rounded border-slate-300 text-teal-700"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <Building2 className="h-4 w-4 shrink-0 text-teal-700" />
+                          <h3 className="truncate font-display text-sm font-bold text-slate-900">{s.name}</h3>
+                        </div>
+                        <div className="mt-1 text-xs text-slate-500">
+                          {s.code ? `${s.code} · ` : ''}
+                          <span className="font-mono-num">{s.class_count ?? 0}</span> lớp học
+                        </div>
                       </div>
                     </div>
                     {canEditSchools && (
@@ -250,13 +403,22 @@ export function SchoolsPage({
                         </button>
                         {canDeleteSchool && (
                           confirmDeleteSchoolId === s.id ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSchool(s.id)}
-                              className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700"
-                            >
-                              Xác nhận xóa
-                            </button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSchool(s.id)}
+                                className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                              >
+                                Xóa ngay
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSchoolId(null)}
+                                className="rounded-lg border border-slate-200 px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                              >
+                                Hủy
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -322,6 +484,21 @@ export function SchoolsPage({
                         : 'Chưa ghim tọa độ bản đồ'}
                     </p>
                   </div>
+                  {canDeleteClass && selectedActiveClassIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkDeletingClasses}
+                      onClick={handleBulkDeleteClasses}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {bulkDeletingClasses ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      Xóa nhanh {selectedActiveClassIds.length} lớp
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -383,6 +560,17 @@ export function SchoolsPage({
                   <table className="w-full text-left text-sm">
                     <thead className="bg-slate-50 text-xs text-slate-600">
                       <tr>
+                        {canDeleteClass && (
+                          <th className="w-9 px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              checked={allActiveClassesSelected}
+                              onChange={toggleAllActiveClasses}
+                              title="Chọn tất cả lớp"
+                              className="rounded border-slate-300 text-teal-700"
+                            />
+                          </th>
+                        )}
                         <th className="px-4 py-2.5 font-semibold">Tên lớp</th>
                         <th className="px-4 py-2.5 font-semibold">Khối</th>
                         <th className="px-4 py-2.5 font-semibold">Phòng</th>
@@ -394,7 +582,7 @@ export function SchoolsPage({
                     <tbody className="divide-y divide-slate-100">
                       {schoolClasses.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="px-4 py-6 text-center text-sm text-slate-500">
+                          <td colSpan={canDeleteClass ? 7 : 6} className="px-4 py-6 text-center text-sm text-slate-500">
                             Trường này chưa có lớp nào.
                           </td>
                         </tr>
@@ -403,6 +591,16 @@ export function SchoolsPage({
                           const usesTa = c.has_assistant !== 0;
                           return (
                             <tr key={c.id} className="hover:bg-slate-50/70">
+                              {canDeleteClass && (
+                                <td className="px-3 py-2.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedClassIds.includes(c.id)}
+                                    onChange={() => toggleClassCheck(c.id)}
+                                    className="rounded border-slate-300 text-teal-700"
+                                  />
+                                </td>
+                              )}
                               <td className="px-4 py-2.5 font-semibold text-slate-900">{c.name}</td>
                               <td className="px-4 py-2.5 text-slate-600">{c.grade_level || '—'}</td>
                               <td className="px-4 py-2.5 text-slate-600">{c.room || '—'}</td>
@@ -428,10 +626,11 @@ export function SchoolsPage({
                                 </span>
                               </td>
                               <td className="px-4 py-2.5 text-right">
-                                {canEditSchools && (
+                                {canDeleteClass && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteClass(c.id)}
+                                    title="Xóa nhanh lớp này"
                                     className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                                   >
                                     <Trash2 className="h-4 w-4" />

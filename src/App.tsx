@@ -330,6 +330,24 @@ export default function App() {
               classes={classes}
               userRole={user.role}
               onRefresh={refreshAllData}
+              onRemoveSchools={(ids) => {
+                const idSet = new Set(ids);
+                setSchools((prev) => prev.filter((s) => !idSet.has(s.id)));
+                setClasses((prev) => prev.filter((c) => !idSet.has(c.school_id)));
+              }}
+              onRemoveClasses={(ids) => {
+                const idSet = new Set(ids);
+                setClasses((prev) => {
+                  const next = prev.filter((c) => !idSet.has(c.id));
+                  setSchools((prevSchools) =>
+                    prevSchools.map((s) => ({
+                      ...s,
+                      class_count: next.filter((c) => c.school_id === s.id).length,
+                    }))
+                  );
+                  return next;
+                });
+              }}
               onOpenPdfImport={() => setPdfModalOpen(true)}
             />
           )}
@@ -339,6 +357,10 @@ export default function App() {
               teachers={teachers}
               userRole={user.role}
               onRefresh={refreshAllData}
+              onRemoveTeachers={(ids) => {
+                const idSet = new Set(ids);
+                setTeachers((prev) => prev.filter((t) => !idSet.has(t.id)));
+              }}
             />
           )}
 

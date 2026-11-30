@@ -505,8 +505,40 @@ app.use('/api', async (_req, _res, next) => {
 
   app.delete('/api/schools/:id', requireAuth, requireRole(['admin']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
-    await execQuery('DELETE FROM schools WHERE id = ?', [id]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'ID trường không hợp lệ.' });
+      return;
+    }
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: 'DELETE FROM schools WHERE id = ?', args: [id] },
+      ],
+      'write'
+    );
     res.json({ ok: true });
+  });
+
+  app.post('/api/schools/bulk-delete', requireAuth, requireRole(['admin']), async (req: AuthedRequest, res: Response) => {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(rawIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+    );
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chưa chọn trường nào để xóa.' });
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: `DELETE FROM schools WHERE id IN (${placeholders})`, args: ids },
+      ],
+      'write'
+    );
+    res.json({ ok: true, deletedCount: ids.length });
   });
 
   // ==================== CLASSES ====================
@@ -599,8 +631,40 @@ app.use('/api', async (_req, _res, next) => {
 
   app.delete('/api/classes/:id', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
-    await execQuery('DELETE FROM classes WHERE id = ?', [id]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'ID lớp không hợp lệ.' });
+      return;
+    }
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: 'DELETE FROM classes WHERE id = ?', args: [id] },
+      ],
+      'write'
+    );
     res.json({ ok: true });
+  });
+
+  app.post('/api/classes/bulk-delete', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(rawIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+    );
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chưa chọn lớp nào để xóa.' });
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: `DELETE FROM classes WHERE id IN (${placeholders})`, args: ids },
+      ],
+      'write'
+    );
+    res.json({ ok: true, deletedCount: ids.length });
   });
 
   // ==================== FOREIGN TEACHERS (GVNN) & ASSISTANTS (TA) ====================
@@ -711,8 +775,40 @@ app.use('/api', async (_req, _res, next) => {
 
   app.delete('/api/teachers/:id', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
-    await execQuery('DELETE FROM teachers WHERE id = ?', [id]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'ID nhân sự không hợp lệ.' });
+      return;
+    }
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: 'DELETE FROM teachers WHERE id = ?', args: [id] },
+      ],
+      'write'
+    );
     res.json({ ok: true });
+  });
+
+  app.post('/api/teachers/bulk-delete', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(rawIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+    );
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Chưa chọn giáo viên / trợ giảng nào để xóa.' });
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        { sql: `DELETE FROM teachers WHERE id IN (${placeholders})`, args: ids },
+      ],
+      'write'
+    );
+    res.json({ ok: true, deletedCount: ids.length });
   });
 
   // ==================== TIMETABLE ====================
