@@ -21,6 +21,8 @@ interface SchoolsPageProps {
   classes: ClassItem[];
   userRole: UserRole;
   onRefresh: () => void;
+  onUpsertSchool?: (school: School) => void;
+  onUpsertClass?: (cls: ClassItem) => void;
   onRemoveSchools?: (ids: number[]) => void;
   onRemoveClasses?: (ids: number[]) => void;
   onOpenPdfImport: () => void;
@@ -31,6 +33,8 @@ export function SchoolsPage({
   classes,
   userRole,
   onRefresh,
+  onUpsertSchool,
+  onUpsertClass,
   onRemoveSchools,
   onRemoveClasses,
   onOpenPdfImport,
@@ -68,6 +72,7 @@ export function SchoolsPage({
   const [studentCount, setStudentCount] = useState('25');
   const [room, setRoom] = useState('');
   const [hasAssistant, setHasAssistant] = useState(true);
+  const [addingClass, setAddingClass] = useState(false);
   const [togglingClassId, setTogglingClassId] = useState<number | null>(null);
   const [classError, setClassError] = useState('');
 
@@ -109,19 +114,25 @@ export function SchoolsPage({
     try {
       const payload = { name, code, address, phone, latitude, longitude, mapLink, notes };
       if (editingSchool) {
-        await apiFetch(`/api/schools/${editingSchool.id}`, {
+        const res = await apiFetch<{ ok: boolean; school?: School }>(`/api/schools/${editingSchool.id}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        if (res.school) {
+          onUpsertSchool?.({ ...editingSchool, ...res.school });
+        }
       } else {
-        const res = await apiFetch<{ id: number }>('/api/schools', {
+        const res = await apiFetch<{ id: number; school?: School }>('/api/schools', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (res.school) {
+          onUpsertSchool?.(res.school);
+        }
         setSelectedSchoolId(res.id);
       }
       setSchoolModalOpen(false);
-      onRefresh();
+      void onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu thông tin trường.');
     } finally {
@@ -170,10 +181,11 @@ export function SchoolsPage({
 
   const handleAddClass = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeSchool) return;
+    if (!activeSchool || addingClass) return;
     setClassError('');
+    setAddingClass(true);
     try {
-      await apiFetch('/api/classes', {
+      const res = await apiFetch<{ id: number; classItem?: ClassItem }>('/api/classes', {
         method: 'POST',
         body: JSON.stringify({
           schoolId: activeSchool.id,
@@ -184,13 +196,18 @@ export function SchoolsPage({
           hasAssistant,
         }),
       });
+      if (res.classItem) {
+        onUpsertClass?.({ ...res.classItem, school_name: activeSchool.name });
+      }
       setClassName('');
       setGradeLevel('');
       setRoom('');
       setHasAssistant(true);
-      onRefresh();
+      void onRefresh();
     } catch (err) {
       setClassError(err instanceof Error ? err.message : 'Không thể thêm lớp.');
+    } finally {
+      setAddingClass(false);
     }
   };
 
@@ -199,11 +216,14 @@ export function SchoolsPage({
     setClassError('');
     try {
       const nextVal = cls.has_assistant === 0;
-      await apiFetch(`/api/classes/${cls.id}`, {
+      const res = await apiFetch<{ ok: boolean; classItem?: ClassItem }>(`/api/classes/${cls.id}`, {
         method: 'PUT',
         body: JSON.stringify({ hasAssistant: nextVal }),
       });
-      onRefresh();
+      if (res.classItem) {
+        onUpsertClass?.({ ...cls, ...res.classItem });
+      }
+      void onRefresh();
     } catch (err) {
       setClassError(err instanceof Error ? err.message : 'Không thể cập nhật chế độ trợ giảng.');
     } finally {

@@ -217,8 +217,10 @@ export function TimetablePage({
   const allActiveStaff = teachers.filter((t) => t.status === 'active');
 
   useEffect(() => {
-    if (!selectedSchoolId && schools.length > 0) {
+    if (schools.length > 0 && !schools.some((s) => s.id === selectedSchoolId)) {
       setSelectedSchoolId(schools[0].id);
+    } else if (schools.length === 0 && selectedSchoolId !== 0) {
+      setSelectedSchoolId(0);
     }
   }, [schools, selectedSchoolId]);
 

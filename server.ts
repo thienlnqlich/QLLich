@@ -447,21 +447,34 @@ app.use('/api', async (_req, _res, next) => {
     const safeLink = sanitizeSafeUrl(mapLink) || (lat !== null && lng !== null ? `https://www.google.com/maps?q=${lat},${lng}` : '');
 
     try {
+      const cleanCode = String(code || '').trim();
+      const cleanAddress = String(address || '').trim();
+      const cleanPhone = String(phone || '').trim();
+      const safeLat = Number.isFinite(lat) ? lat : null;
+      const safeLng = Number.isFinite(lng) ? lng : null;
+      const cleanNotes = String(notes || '').trim();
+
       const insertRes = await execQuery(
         `INSERT INTO schools (name, code, address, phone, latitude, longitude, map_link, notes)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          cleanName,
-          String(code || '').trim(),
-          String(address || '').trim(),
-          String(phone || '').trim(),
-          Number.isFinite(lat) ? lat : null,
-          Number.isFinite(lng) ? lng : null,
-          safeLink,
-          String(notes || '').trim(),
-        ]
+        [cleanName, cleanCode, cleanAddress, cleanPhone, safeLat, safeLng, safeLink, cleanNotes]
       );
-      res.status(201).json({ id: Number(insertRes.lastInsertRowid) });
+      const id = Number(insertRes.lastInsertRowid);
+      res.status(201).json({
+        id,
+        school: {
+          id,
+          name: cleanName,
+          code: cleanCode,
+          address: cleanAddress,
+          phone: cleanPhone,
+          latitude: safeLat,
+          longitude: safeLng,
+          map_link: safeLink,
+          notes: cleanNotes,
+          class_count: 0,
+        },
+      });
     } catch (err) {
       res.status(409).json({
         error: err instanceof Error && err.message.includes('UNIQUE')
@@ -483,24 +496,33 @@ app.use('/api', async (_req, _res, next) => {
     const lat = latitude !== null && latitude !== undefined && latitude !== '' ? Number(latitude) : null;
     const lng = longitude !== null && longitude !== undefined && longitude !== '' ? Number(longitude) : null;
     const safeLink = sanitizeSafeUrl(mapLink) || (lat !== null && lng !== null ? `https://www.google.com/maps?q=${lat},${lng}` : '');
+    const cleanCode = String(code || '').trim();
+    const cleanAddress = String(address || '').trim();
+    const cleanPhone = String(phone || '').trim();
+    const safeLat = Number.isFinite(lat) ? lat : null;
+    const safeLng = Number.isFinite(lng) ? lng : null;
+    const cleanNotes = String(notes || '').trim();
 
     await execQuery(
       `UPDATE schools
        SET name = ?, code = ?, address = ?, phone = ?, latitude = ?, longitude = ?, map_link = ?, notes = ?
        WHERE id = ?`,
-      [
-        cleanName,
-        String(code || '').trim(),
-        String(address || '').trim(),
-        String(phone || '').trim(),
-        Number.isFinite(lat) ? lat : null,
-        Number.isFinite(lng) ? lng : null,
-        safeLink,
-        String(notes || '').trim(),
-        id,
-      ]
+      [cleanName, cleanCode, cleanAddress, cleanPhone, safeLat, safeLng, safeLink, cleanNotes, id]
     );
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      school: {
+        id,
+        name: cleanName,
+        code: cleanCode,
+        address: cleanAddress,
+        phone: cleanPhone,
+        latitude: safeLat,
+        longitude: safeLng,
+        map_link: safeLink,
+        notes: cleanNotes,
+      },
+    });
   });
 
   app.delete('/api/schools/:id', requireAuth, requireRole(['admin']), async (req: AuthedRequest, res: Response) => {
@@ -571,19 +593,27 @@ app.use('/api', async (_req, _res, next) => {
     const hasAsst = hasAssistant === false || hasAssistant === 0 ? 0 : 1;
 
     try {
+      const cleanGrade = String(gradeLevel || '').trim();
+      const count = Number(studentCount || 0);
+      const cleanRoom = String(room || '').trim();
       const insertRes = await execQuery(
         `INSERT INTO classes (school_id, name, grade_level, student_count, room, has_assistant)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          sid,
-          cleanName,
-          String(gradeLevel || '').trim(),
-          Number(studentCount || 0),
-          String(room || '').trim(),
-          hasAsst,
-        ]
+        [sid, cleanName, cleanGrade, count, cleanRoom, hasAsst]
       );
-      res.status(201).json({ id: Number(insertRes.lastInsertRowid) });
+      const id = Number(insertRes.lastInsertRowid);
+      res.status(201).json({
+        id,
+        classItem: {
+          id,
+          school_id: sid,
+          name: cleanName,
+          grade_level: cleanGrade,
+          student_count: count,
+          room: cleanRoom,
+          has_assistant: hasAsst,
+        },
+      });
     } catch (err) {
       res.status(409).json({
         error: err instanceof Error && err.message.includes('UNIQUE')
@@ -614,19 +644,26 @@ app.use('/api', async (_req, _res, next) => {
           ? 0
           : 1
         : Number(existing.has_assistant ?? 1);
+    const nextGrade = gradeLevel !== undefined ? String(gradeLevel || '').trim() : String(existing.grade_level);
+    const nextCount = studentCount !== undefined ? Number(studentCount || 0) : Number(existing.student_count || 0);
+    const nextRoom = room !== undefined ? String(room || '').trim() : String(existing.room);
 
     await execQuery(
       `UPDATE classes SET name = ?, grade_level = ?, student_count = ?, room = ?, has_assistant = ? WHERE id = ?`,
-      [
-        cleanName,
-        gradeLevel !== undefined ? String(gradeLevel || '').trim() : String(existing.grade_level),
-        studentCount !== undefined ? Number(studentCount || 0) : Number(existing.student_count || 0),
-        room !== undefined ? String(room || '').trim() : String(existing.room),
-        hasAsst,
-        id,
-      ]
+      [cleanName, nextGrade, nextCount, nextRoom, hasAsst, id]
     );
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      classItem: {
+        id,
+        school_id: Number(existing.school_id),
+        name: cleanName,
+        grade_level: nextGrade,
+        student_count: nextCount,
+        room: nextRoom,
+        has_assistant: hasAsst,
+      },
+    });
   });
 
   app.delete('/api/classes/:id', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
@@ -698,27 +735,57 @@ app.use('/api', async (_req, _res, next) => {
       return;
     }
 
+    const cleanNationality = String(nationality || '').trim();
+    const cleanPassport = String(passportNumber || '').trim();
+    const cleanVisa = String(visaNumber || '').trim();
+    const cleanVisaExp = visaExpiry ? String(visaExpiry).trim() : null;
+    const cleanWp = String(workPermitNumber || '').trim();
+    const cleanWpExp = workPermitExpiry ? String(workPermitExpiry).trim() : null;
+    const cleanPhone = String(phone || '').trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanStatus = status === 'inactive' ? 'inactive' : 'active';
+    const cleanNotes = String(notes || '').trim();
+
     const insertRes = await execQuery(
       `INSERT INTO teachers (full_name, teacher_type, nationality, hourly_rate, passport_number, visa_number, visa_expiry, work_permit_number, work_permit_expiry, phone, email, status, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         cleanName,
         tType,
-        String(nationality || '').trim(),
+        cleanNationality,
         rate,
-        String(passportNumber || '').trim(),
-        String(visaNumber || '').trim(),
-        visaExpiry ? String(visaExpiry).trim() : null,
-        String(workPermitNumber || '').trim(),
-        workPermitExpiry ? String(workPermitExpiry).trim() : null,
-        String(phone || '').trim(),
-        String(email || '').trim(),
-        status === 'inactive' ? 'inactive' : 'active',
-        String(notes || '').trim(),
+        cleanPassport,
+        cleanVisa,
+        cleanVisaExp,
+        cleanWp,
+        cleanWpExp,
+        cleanPhone,
+        cleanEmail,
+        cleanStatus,
+        cleanNotes,
       ]
     );
-    await runDailyAlertChecks().catch(() => {});
-    res.status(201).json({ id: Number(insertRes.lastInsertRowid) });
+    const id = Number(insertRes.lastInsertRowid);
+    void runDailyAlertChecks().catch(() => {});
+    res.status(201).json({
+      id,
+      teacher: {
+        id,
+        full_name: cleanName,
+        teacher_type: tType,
+        nationality: cleanNationality,
+        hourly_rate: rate,
+        passport_number: cleanPassport,
+        visa_number: cleanVisa,
+        visa_expiry: cleanVisaExp,
+        work_permit_number: cleanWp,
+        work_permit_expiry: cleanWpExp,
+        phone: cleanPhone,
+        email: cleanEmail,
+        status: cleanStatus,
+        notes: cleanNotes,
+      },
+    });
   });
 
   app.put('/api/teachers/:id', requireAuth, requireRole(['admin', 'hr_manager', 'hr_staff']), async (req: AuthedRequest, res: Response) => {
@@ -747,6 +814,17 @@ app.use('/api', async (_req, _res, next) => {
       return;
     }
 
+    const cleanNationality = String(nationality || '').trim();
+    const cleanPassport = String(passportNumber || '').trim();
+    const cleanVisa = String(visaNumber || '').trim();
+    const cleanVisaExp = visaExpiry ? String(visaExpiry).trim() : null;
+    const cleanWp = String(workPermitNumber || '').trim();
+    const cleanWpExp = workPermitExpiry ? String(workPermitExpiry).trim() : null;
+    const cleanPhone = String(phone || '').trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanStatus = status === 'inactive' ? 'inactive' : 'active';
+    const cleanNotes = String(notes || '').trim();
+
     await execQuery(
       `UPDATE teachers
        SET full_name = ?, teacher_type = ?, nationality = ?, hourly_rate = ?, passport_number = ?, visa_number = ?, visa_expiry = ?,
@@ -755,22 +833,40 @@ app.use('/api', async (_req, _res, next) => {
       [
         cleanName,
         tType,
-        String(nationality || '').trim(),
+        cleanNationality,
         rate,
-        String(passportNumber || '').trim(),
-        String(visaNumber || '').trim(),
-        visaExpiry ? String(visaExpiry).trim() : null,
-        String(workPermitNumber || '').trim(),
-        workPermitExpiry ? String(workPermitExpiry).trim() : null,
-        String(phone || '').trim(),
-        String(email || '').trim(),
-        status === 'inactive' ? 'inactive' : 'active',
-        String(notes || '').trim(),
+        cleanPassport,
+        cleanVisa,
+        cleanVisaExp,
+        cleanWp,
+        cleanWpExp,
+        cleanPhone,
+        cleanEmail,
+        cleanStatus,
+        cleanNotes,
         id,
       ]
     );
-    await runDailyAlertChecks().catch(() => {});
-    res.json({ ok: true });
+    void runDailyAlertChecks().catch(() => {});
+    res.json({
+      ok: true,
+      teacher: {
+        id,
+        full_name: cleanName,
+        teacher_type: tType,
+        nationality: cleanNationality,
+        hourly_rate: rate,
+        passport_number: cleanPassport,
+        visa_number: cleanVisa,
+        visa_expiry: cleanVisaExp,
+        work_permit_number: cleanWp,
+        work_permit_expiry: cleanWpExp,
+        phone: cleanPhone,
+        email: cleanEmail,
+        status: cleanStatus,
+        notes: cleanNotes,
+      },
+    });
   });
 
   app.delete('/api/teachers/:id', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {

@@ -330,6 +330,33 @@ export default function App() {
               classes={classes}
               userRole={user.role}
               onRefresh={refreshAllData}
+              onUpsertSchool={(school) => {
+                setSchools((prev) => {
+                  const idx = prev.findIndex((s) => s.id === school.id);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = { ...next[idx], ...school };
+                    return next;
+                  }
+                  return [school, ...prev];
+                });
+              }}
+              onUpsertClass={(cls) => {
+                setClasses((prev) => {
+                  const idx = prev.findIndex((c) => c.id === cls.id);
+                  const next = idx >= 0
+                    ? prev.map((c) => (c.id === cls.id ? { ...c, ...cls } : c))
+                    : [...prev, cls];
+                  setSchools((prevSchools) =>
+                    prevSchools.map((s) =>
+                      s.id === cls.school_id
+                        ? { ...s, class_count: next.filter((c) => c.school_id === s.id).length }
+                        : s
+                    )
+                  );
+                  return next;
+                });
+              }}
               onRemoveSchools={(ids) => {
                 const idSet = new Set(ids);
                 setSchools((prev) => prev.filter((s) => !idSet.has(s.id)));
@@ -357,6 +384,17 @@ export default function App() {
               teachers={teachers}
               userRole={user.role}
               onRefresh={refreshAllData}
+              onUpsertTeacher={(teacher) => {
+                setTeachers((prev) => {
+                  const idx = prev.findIndex((t) => t.id === teacher.id);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = { ...next[idx], ...teacher };
+                    return next;
+                  }
+                  return [teacher, ...prev];
+                });
+              }}
               onRemoveTeachers={(ids) => {
                 const idSet = new Set(ids);
                 setTeachers((prev) => prev.filter((t) => !idSet.has(t.id)));

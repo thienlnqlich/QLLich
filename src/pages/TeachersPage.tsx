@@ -7,10 +7,17 @@ interface TeachersPageProps {
   teachers: Teacher[];
   userRole: UserRole;
   onRefresh: () => void;
+  onUpsertTeacher?: (teacher: Teacher) => void;
   onRemoveTeachers?: (ids: number[]) => void;
 }
 
-export function TeachersPage({ teachers, userRole, onRefresh, onRemoveTeachers }: TeachersPageProps) {
+export function TeachersPage({
+  teachers,
+  userRole,
+  onRefresh,
+  onUpsertTeacher,
+  onRemoveTeachers,
+}: TeachersPageProps) {
   const canDelete = userRole === 'admin' || userRole === 'hr_manager';
 
   const [search, setSearch] = useState('');
@@ -95,19 +102,36 @@ export function TeachersPage({ teachers, userRole, onRefresh, onRemoveTeachers }
         status,
         notes,
       };
+      let savedTeacher: Teacher | undefined;
       if (editing) {
-        await apiFetch(`/api/teachers/${editing.id}`, {
+        const res = await apiFetch<{ ok: boolean; teacher?: Teacher }>(`/api/teachers/${editing.id}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        savedTeacher = res.teacher;
       } else {
-        await apiFetch('/api/teachers', {
+        const res = await apiFetch<{ id: number; teacher?: Teacher }>('/api/teachers', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        savedTeacher = res.teacher;
       }
+
+      if (savedTeacher) {
+        onUpsertTeacher?.(savedTeacher);
+        if (search.trim()) setSearch('');
+        if (
+          (filterMode === 'main' && savedTeacher.teacher_type === 'assistant') ||
+          (filterMode === 'assistant' && savedTeacher.teacher_type !== 'assistant') ||
+          (filterMode === 'active' && savedTeacher.status !== 'active') ||
+          filterMode === 'expiring'
+        ) {
+          setFilterMode('all');
+        }
+      }
+
       setModalOpen(false);
-      onRefresh();
+      void onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu hồ sơ giáo viên.');
     } finally {
