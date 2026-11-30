@@ -1,0 +1,6 @@
+{
+  "name": "EduHR Schedule & Payroll",
+  "description": "Hệ thống quản lý trường học, thời khóa biểu giảng dạy, hồ sơ giáo viên nước ngoài và tính lương theo giờ thực tế.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
