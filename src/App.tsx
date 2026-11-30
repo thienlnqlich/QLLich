@@ -12,7 +12,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { apiFetch, getRoleLabel, setAuthToken } from './lib/api';
+import { apiFetch, getRoleLabel, setAuthToken, setUnauthorizedHandler } from './lib/api';
 import { LoginView } from './components/LoginView';
 import { PdfImportModal } from './components/PdfImportModal';
 import { DashboardPage } from './pages/DashboardPage';
@@ -47,6 +47,7 @@ export default function App() {
   const [checkingInit, setCheckingInit] = useState(true);
   const [initialized, setInitialized] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [sessionNotice, setSessionNotice] = useState('');
 
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -95,8 +96,21 @@ export default function App() {
     }
   }, [user, refreshAllData]);
 
+  useEffect(() => {
+    setUnauthorizedHandler((msg) => {
+      setUser(null);
+      setSessionNotice(
+        msg
+          ? `${msg} Vui lòng đăng nhập lại.`
+          : 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+      );
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   const handleLogout = () => {
     setAuthToken(null);
+    setSessionNotice('');
     setUser(null);
     setActiveTab('dashboard');
   };
@@ -113,8 +127,10 @@ export default function App() {
     return (
       <LoginView
         initialized={initialized}
+        sessionNotice={sessionNotice}
         onAuthenticated={(u) => {
           setInitialized(true);
+          setSessionNotice('');
           setUser(u);
         }}
       />
@@ -349,6 +365,7 @@ export default function App() {
       <PdfImportModal
         open={pdfModalOpen}
         schools={schools}
+        teachers={teachers}
         onClose={() => setPdfModalOpen(false)}
         onSuccess={() => {
           refreshAllData();

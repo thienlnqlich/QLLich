@@ -5,10 +5,11 @@ import type { User } from '../types';
 
 interface LoginViewProps {
   initialized: boolean;
+  sessionNotice?: string;
   onAuthenticated: (user: User) => void;
 }
 
-export function LoginView({ initialized, onAuthenticated }: LoginViewProps) {
+export function LoginView({ initialized, sessionNotice = '', onAuthenticated }: LoginViewProps) {
   const [isSetup, setIsSetup] = useState(!initialized);
   const [identifier, setIdentifier] = useState('');
   const [username, setUsername] = useState('admin');
@@ -16,7 +17,7 @@ export function LoginView({ initialized, onAuthenticated }: LoginViewProps) {
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(sessionNotice);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

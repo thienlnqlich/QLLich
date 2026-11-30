@@ -211,4 +211,6 @@ export interface ParsedPdfResult {
     teacherName: string;
     room: string;
   }>;
+  effectiveMondayDate?: string;
+  parseMs?: number;
 }

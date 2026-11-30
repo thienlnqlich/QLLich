@@ -1,6 +1,7 @@
 import type { UserRole } from '../types';
 
 let authToken: string | null = null;
+let unauthorizedHandler: ((message: string) => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   authToken = token;
@@ -8,6 +9,10 @@ export function setAuthToken(token: string | null) {
 
 export function getAuthToken(): string | null {
   return authToken;
+}
+
+export function setUnauthorizedHandler(handler: ((message: string) => void) | null) {
+  unauthorizedHandler = handler;
 }
 
 export async function apiFetch<T = unknown>(
@@ -35,6 +40,13 @@ export async function apiFetch<T = unknown>(
       typeof data === 'object' && data && 'error' in data
         ? String((data as { error: unknown }).error)
         : `Lỗi máy chủ (${res.status})`;
+
+    const isAuthEndpoint = url.startsWith('/api/auth/login') || url.startsWith('/api/auth/setup-admin');
+    if (res.status === 401 && authToken && !isAuthEndpoint) {
+      authToken = null;
+      unauthorizedHandler?.(errMsg);
+    }
+
     throw new Error(errMsg);
   }
 

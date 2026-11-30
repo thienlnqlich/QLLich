@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 export interface ParsedTimetableResult {
   school: {
@@ -23,6 +23,8 @@ export interface ParsedTimetableResult {
     teacherName: string;
     room: string;
   }>;
+  effectiveMondayDate?: string;
+  parseMs?: number;
 }
 
 const MORNING_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
@@ -41,12 +43,129 @@ const AFTERNOON_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
   5: { start: '17:00', end: '17:45' },
 };
 
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedApiKey = '';
+
+function getAiClient(apiKey: string): GoogleGenAI {
+  if (!cachedAiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAiClient;
+}
+
 function normalizeTime(val: string | undefined, fallback: string): string {
   const m = String(val || '').trim().match(/(\d{1,2})[:hH.](\d{2})/);
   if (!m) return fallback;
   const hh = Math.min(23, Math.max(0, Number(m[1])));
   const mm = Math.min(59, Math.max(0, Number(m[2])));
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function getMondayOfWeekIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay();
+  const diff = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().slice(0, 10);
+}
+
+function inferGradeLevel(className: string): string {
+  const m = className.trim().match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_-]/);
+  const num = m ? Number(m[1] || m[2]) : NaN;
+  if (!Number.isNaN(num) && num >= 1 && num <= 12) {
+    return `Khối ${num}`;
+  }
+  return '';
+}
+
+function normalizeSlotTuple(rawClassAndSubj: { className?: string; subject?: string }): {
+  className: string;
+  subject: string;
+} {
+  let className = String(rawClassAndSubj.className || '').trim();
+  let subject = String(rawClassAndSubj.subject || '').trim();
+
+  // Handle cases where AI puts "6/9 - IC3" inside className
+  if (!subject && className.includes(' - ')) {
+    const parts = className.split(' - ');
+    className = parts[0].trim();
+    subject = parts.slice(1).join(' - ').trim();
+  }
+
+  return {
+    className,
+    subject: subject || 'English',
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableGeminiError(err: unknown): { retryable: boolean; statusCode: number; rawMsg: string } {
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const anyErr = err as { status?: number; code?: number } | null;
+  const statusFromProp = Number(anyErr?.status || anyErr?.code || 0);
+  const statusMatch = rawMsg.match(/"code"\s*:\s*(\d{3})/) || rawMsg.match(/\b(429|500|502|503|504)\b/);
+  const statusCode = statusFromProp || (statusMatch ? Number(statusMatch[1]) : 0);
+
+  const upper = rawMsg.toUpperCase();
+  const retryable =
+    statusCode === 503 ||
+    statusCode === 429 ||
+    statusCode === 500 ||
+    statusCode === 502 ||
+    statusCode === 504 ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('HIGH DEMAND') ||
+    upper.includes('RESOURCE_EXHAUSTED') ||
+    upper.includes('OVERLOADED') ||
+    upper.includes('ECONNRESET') ||
+    upper.includes('ETIMEDOUT');
+
+  return { retryable, statusCode, rawMsg };
+}
+
+function formatFriendlyGeminiError(err: unknown): Error {
+  const { statusCode, rawMsg } = isRetryableGeminiError(err);
+  const upper = rawMsg.toUpperCase();
+
+  if (statusCode === 503 || upper.includes('UNAVAILABLE') || upper.includes('HIGH DEMAND')) {
+    return new Error(
+      'Máy chủ AI Gemini đang quá tải tạm thời (503). Hệ thống đã tự thử lại nhưng vẫn chưa thông suốt — vui lòng bấm "Phân tích lại file PDF" sau vài giây.'
+    );
+  }
+  if (statusCode === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
+    return new Error(
+      'API Gemini đang chạm giới hạn lượt gọi (429). Vui lòng đợi một lát rồi thử lại hoặc kiểm tra gói API Key trong Settings > Secrets.'
+    );
+  }
+  if (
+    statusCode === 400 ||
+    statusCode === 403 ||
+    upper.includes('API_KEY_INVALID') ||
+    upper.includes('PERMISSION_DENIED')
+  ) {
+    return new Error(
+      'GEMINI_API_KEY không hợp lệ hoặc chưa đủ quyền. Vui lòng kiểm tra lại trong Settings > Secrets (hoặc Environment Variables trên Vercel).'
+    );
+  }
+  return new Error(rawMsg || 'Không thể phân tích file PDF.');
+}
+
+function extractJsonText(raw: string | undefined): string {
+  const trimmed = (raw ?? '{}').trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
 export async function parseTimetableFromPdf(
@@ -58,194 +177,216 @@ export async function parseTimetableFromPdf(
     throw new Error('Chưa cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thiết lập trong Settings > Secrets.');
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
+  const startedAt = Date.now();
+  const ai = getAiClient(apiKey);
   const base64Pdf = pdfBuffer.toString('base64');
 
-  const prompt = `Bạn là chuyên gia trích xuất dữ liệu thời khóa biểu trường học Việt Nam từ file PDF.
-File PDF thường có cấu trúc:
-- Tiêu đề: Tên trường (vd: Trường THCS Hoàng Lê Kha), Năm học, Học kỳ, Tiêu đề (vd: THỜI KHOÁ BIỂU Giáo viên IC3), ngày hiệu lực (vd: Thực hiện từ ngày 30 tháng 11 năm 2026).
-- Hai bảng: "Buổi sáng" và "Buổi chiều". Mỗi bảng có các cột THỨ 2, THỨ 3, THỨ 4, THỨ 5, THỨ 6, THỨ 7 (và có thể có Chủ nhật) cùng 5 hàng tương ứng Tiết 1 đến Tiết 5 của buổi đó.
-- Mỗi ô có nội dung dạng "6/9 - IC3" hoặc "8/10 - English" (trong đó phần trước dấu gạch là tên lớp như "6/9", phần sau là môn học như "IC3").
+  const systemInstruction = `Bạn là bộ trích xuất thời khóa biểu PDF trường học Việt Nam tốc độ cao và chính xác tuyệt đối.
+Quy tắc đọc bảng:
+1. Bảng TKB thường chia 2 phần: "Buổi sáng" (session="morning") và "Buổi chiều" (session="afternoon").
+2. Căn theo đường kẻ cột để xác định chính xác dayOfWeek: THỨ 2=1, THỨ 3=2, THỨ 4=3, THỨ 5=4, THỨ 6=5, THỨ 7=6, CHỦ NHẬT=7. Không được bỏ qua cột trống khiến lệch thứ.
+3. Căn theo đường kẻ hàng trong mỗi buổi để xác định periodNumber (1..5), kể cả khi hàng trên trống.
+4. Ô dạng "6/9 - IC3" tách thành className="6/9", subject="IC3". Bỏ qua ô trống.
+5. Nếu tiêu đề có ngày hiệu lực (vd "Thực hiện từ ngày 30 tháng 11 năm 2026"), đổi thành YYYY-MM-DD vào effectiveMondayDate; nếu không có dùng "${weekStartDate}".
+6. Chỉ điền startTime/endTime (HH:MM) nếu trong file ghi rõ giờ; nếu không ghi thì bỏ trống "".
+7. Chỉ điền teacherName nếu ghi tên người cụ thể; nếu ghi chung chung như "Giáo viên IC3" thì để "".`;
 
-Hãy đọc thật chính xác từng hàng, từng cột của cả Buổi sáng và Buổi chiều và trích xuất thành JSON:
-1. school: { name, address, phone, mapLink }
-2. effectiveMondayDate: Nếu có dòng "Thực hiện từ ngày DD tháng MM năm YYYY", chuyển thành YYYY-MM-DD (nếu không có, dùng ${weekStartDate}).
-3. classes: Tất cả tên lớp duy nhất xuất hiện trong các ô (ví dụ "6/9", "8/9", "6/7", "8/7", "6/10", "6/6", "6/8", "8/10", "8/11", "8/8").
-4. slots: Danh sách tất cả các tiết có dữ liệu (bỏ qua ô trống):
-   - className: tên lớp (vd "6/9").
-   - dayOfWeek: 1=Thứ 2, 2=Thứ 3, 3=Thứ 4, 4=Thứ 5, 5=Thứ 6, 6=Thứ 7, 7=Chủ nhật.
-   - session: "morning" (nếu nằm trong bảng Buổi sáng) hoặc "afternoon" (nếu nằm trong bảng Buổi chiều).
-   - periodNumber: số thứ tự hàng từ 1 đến 5 trong buổi đó.
-   - periodName: ví dụ "Sáng - Tiết 1" hoặc "Chiều - Tiết 2".
-   - startTime: HH:MM nếu file có ghi rõ giờ, nếu không ghi để chuỗi rỗng "".
-   - endTime: HH:MM nếu file có ghi rõ giờ, nếu không ghi để chuỗi rỗng "".
-   - subject: tên môn học (vd "IC3").
-   - teacherName: tên giáo viên nếu có, nếu tiêu đề ghi "Giáo viên IC3" chung chung thì để "".
-   - room: phòng học nếu có.`;
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: base64Pdf,
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      schoolName: { type: Type.STRING },
+      schoolAddress: { type: Type.STRING },
+      schoolPhone: { type: Type.STRING },
+      effectiveMondayDate: { type: Type.STRING },
+      slots: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            className: { type: Type.STRING },
+            dayOfWeek: { type: Type.INTEGER },
+            session: { type: Type.STRING },
+            periodNumber: { type: Type.INTEGER },
+            subject: { type: Type.STRING },
+            startTime: { type: Type.STRING },
+            endTime: { type: Type.STRING },
+            teacherName: { type: Type.STRING },
+            room: { type: Type.STRING },
           },
+          required: ['className', 'dayOfWeek', 'session', 'periodNumber'],
         },
-        { text: prompt },
-      ],
-    },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          school: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              address: { type: Type.STRING },
-              phone: { type: Type.STRING },
-              mapLink: { type: Type.STRING },
-            },
-            required: ['name'],
-          },
-          effectiveMondayDate: { type: Type.STRING },
-          classes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                gradeLevel: { type: Type.STRING },
-                room: { type: Type.STRING },
-              },
-              required: ['name'],
-            },
-          },
-          slots: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                className: { type: Type.STRING },
-                dayOfWeek: { type: Type.INTEGER },
-                session: { type: Type.STRING },
-                periodNumber: { type: Type.INTEGER },
-                slotDate: { type: Type.STRING },
-                periodName: { type: Type.STRING },
-                startTime: { type: Type.STRING },
-                endTime: { type: Type.STRING },
-                subject: { type: Type.STRING },
-                teacherName: { type: Type.STRING },
-                room: { type: Type.STRING },
-              },
-              required: ['className', 'dayOfWeek'],
-            },
-          },
-        },
-        required: ['school', 'classes', 'slots'],
       },
     },
-  });
+    required: ['schoolName', 'slots'],
+  };
 
-  const rawText = (response.text ?? '{}').trim();
+  const contents = {
+    parts: [
+      {
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: base64Pdf,
+        },
+      },
+      {
+        text: 'Trích xuất nhanh tên trường, ngày hiệu lực và danh sách các tiết có dữ liệu từ file PDF này.',
+      },
+    ],
+  };
+
+  const attempts: Array<{ model: string; useLowThinking: boolean; delayBeforeMs: number }> = [
+    { model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 0 },
+    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayBeforeMs: 350 },
+    { model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 900 },
+    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayBeforeMs: 1400 },
+  ];
+
+  let responseText: string | undefined;
+  let lastErr: unknown = null;
+
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config: {
+          systemInstruction,
+          ...(attempt.useLowThinking
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
+      responseText = response.text;
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+      const { retryable } = isRetryableGeminiError(err);
+      if (!retryable) {
+        throw formatFriendlyGeminiError(err);
+      }
+      console.warn(
+        `Gemini PDF parse retry (${attempt.model}) due to transient error:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  if (lastErr !== null) {
+    throw formatFriendlyGeminiError(lastErr);
+  }
+
+  const rawText = extractJsonText(responseText);
   const parsed = JSON.parse(rawText) as {
-    school?: { name?: string; address?: string; phone?: string; mapLink?: string };
+    schoolName?: string;
+    schoolAddress?: string;
+    schoolPhone?: string;
     effectiveMondayDate?: string;
-    classes?: Array<{ name?: string; gradeLevel?: string; room?: string }>;
     slots?: Array<{
       className?: string;
       dayOfWeek?: number;
       session?: string;
       periodNumber?: number;
-      slotDate?: string;
-      periodName?: string;
+      subject?: string;
       startTime?: string;
       endTime?: string;
-      subject?: string;
       teacherName?: string;
       room?: string;
     }>;
   };
 
-  const baseMonday = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.effectiveMondayDate || ''))
-    ? String(parsed.effectiveMondayDate)
+  const fallbackMonday = /^\d{4}-\d{2}-\d{2}$/.test(weekStartDate)
+    ? getMondayOfWeekIso(weekStartDate)
     : weekStartDate;
+  const baseMonday = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.effectiveMondayDate || '').trim())
+    ? getMondayOfWeekIso(String(parsed.effectiveMondayDate).trim())
+    : fallbackMonday;
 
+  const dateCache = new Map<number, string>();
   const computeDateFromDow = (dow: number): string => {
+    const cached = dateCache.get(dow);
+    if (cached) return cached;
     const [y, m, d] = baseMonday.split('-').map(Number);
     const dt = new Date(Date.UTC(y, m - 1, d + (dow - 1)));
-    return dt.toISOString().slice(0, 10);
+    const iso = dt.toISOString().slice(0, 10);
+    dateCache.set(dow, iso);
+    return iso;
   };
 
-  const normalizedSlots = (parsed.slots ?? []).map((s, idx) => {
-    const dow = Math.min(7, Math.max(1, Number(s.dayOfWeek || 1)));
-    const isAfternoon =
-      String(s.session || '').toLowerCase() === 'afternoon' ||
-      String(s.periodName || '').toLowerCase().includes('chiều');
-    const periodNum = Math.min(5, Math.max(1, Number(s.periodNumber || 1)));
+  const seenSlotKeys = new Set<string>();
+  const normalizedSlots: ParsedTimetableResult['slots'] = [];
+
+  for (let idx = 0; idx < (parsed.slots ?? []).length; idx++) {
+    const s = parsed.slots![idx];
+    const dow = Math.min(7, Math.max(1, Math.round(Number(s.dayOfWeek || 1))));
+    const sessStr = String(s.session || '').trim().toLowerCase();
+    const isAfternoon = sessStr === 'afternoon' || sessStr === 'chiều' || sessStr === 'pm' || sessStr === 'a';
+    const periodNum = Math.min(5, Math.max(1, Math.round(Number(s.periodNumber || 1))));
     const defaults = isAfternoon ? AFTERNOON_PERIOD_TIMES[periodNum] : MORNING_PERIOD_TIMES[periodNum];
 
-    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(String(s.slotDate || ''))
-      ? String(s.slotDate)
-      : computeDateFromDow(dow);
+    const { className, subject } = normalizeSlotTuple(s);
+    if (!className) continue;
 
-    const periodLabel = s.periodName?.trim()
-      ? s.periodName.trim()
-      : `${isAfternoon ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`;
+    const startTime = normalizeTime(s.startTime, defaults.start);
+    const endTime = normalizeTime(s.endTime, defaults.end);
+    const slotDate = computeDateFromDow(dow);
+    const periodLabel = `${isAfternoon ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`;
 
-    return {
-      className: String(s.className || `Lớp ${idx + 1}`).trim(),
+    const dedupKey = `${className.toLowerCase()}|${slotDate}|${startTime}|${endTime}|${subject.toLowerCase()}`;
+    if (seenSlotKeys.has(dedupKey)) continue;
+    seenSlotKeys.add(dedupKey);
+
+    normalizedSlots.push({
+      className,
       dayOfWeek: dow,
-      slotDate: validDate,
+      slotDate,
       periodName: periodLabel,
-      startTime: normalizeTime(s.startTime, defaults.start),
-      endTime: normalizeTime(s.endTime, defaults.end),
-      subject: String(s.subject || 'English').trim(),
+      startTime,
+      endTime,
+      subject,
       teacherName: String(s.teacherName || '').trim(),
       room: String(s.room || '').trim(),
-    };
+    });
+  }
+
+  // Sort chronologically by dayOfWeek -> startTime -> className
+  normalizedSlots.sort((a, b) => {
+    if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+    if (a.startTime !== b.startTime) return a.startTime.localeCompare(b.startTime);
+    return a.className.localeCompare(b.className, 'vi', { numeric: true });
   });
 
   const classMap = new Map<string, { name: string; gradeLevel: string; room: string }>();
-  for (const c of parsed.classes ?? []) {
-    const name = String(c.name || '').trim();
-    if (name) {
-      classMap.set(name.toLowerCase(), {
-        name,
-        gradeLevel: String(c.gradeLevel || '').trim(),
-        room: String(c.room || '').trim(),
-      });
-    }
-  }
   for (const s of normalizedSlots) {
-    if (!classMap.has(s.className.toLowerCase())) {
-      classMap.set(s.className.toLowerCase(), {
+    const key = s.className.toLowerCase();
+    if (!classMap.has(key)) {
+      classMap.set(key, {
         name: s.className,
-        gradeLevel: '',
+        gradeLevel: inferGradeLevel(s.className),
         room: s.room,
       });
     }
   }
 
+  const classes = Array.from(classMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'vi', { numeric: true })
+  );
+
   return {
     school: {
-      name: String(parsed.school?.name || 'Trường mới từ PDF').trim(),
-      address: String(parsed.school?.address || '').trim(),
-      phone: String(parsed.school?.phone || '').trim(),
-      mapLink: String(parsed.school?.mapLink || '').trim(),
+      name: String(parsed.schoolName || 'Trường mới từ PDF').trim(),
+      address: String(parsed.schoolAddress || '').trim(),
+      phone: String(parsed.schoolPhone || '').trim(),
+      mapLink: '',
     },
-    classes: Array.from(classMap.values()),
+    classes,
     slots: normalizedSlots,
+    effectiveMondayDate: baseMonday,
+    parseMs: Date.now() - startedAt,
   };
 }

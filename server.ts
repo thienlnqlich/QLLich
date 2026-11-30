@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {
   execQuery,
+  getDb,
   getVietnamDateString,
   initDatabase,
   isTursoConfigured,
@@ -1603,25 +1604,31 @@ app.use('/api', async (_req, _res, next) => {
     requireAuth,
     requireRole(['admin', 'hr_manager', 'hr_staff']),
     async (req: AuthedRequest, res: Response) => {
-      const { school, classes, slots, targetSchoolId } = req.body ?? {};
+      const startedAt = Date.now();
+      const { school, classes, slots, targetSchoolId, defaultTeacherId, defaultAssistantId } = req.body ?? {};
 
       let schoolId = targetSchoolId ? Number(targetSchoolId) : 0;
       let createdSchool = false;
       let createdClassesCount = 0;
       let createdSlotsCount = 0;
 
+      const normalizeTextKey = (val: unknown) =>
+        String(val || '')
+          .trim()
+          .replace(/\s+/g, ' ')
+          .toLowerCase();
+
       if (!schoolId) {
-        const sName = String(school?.name || '').trim();
+        const sName = String(school?.name || '').trim().replace(/\s+/g, ' ');
         if (!sName) {
           res.status(400).json({ error: 'Thiếu tên trường học từ dữ liệu PDF.' });
           return;
         }
-        const existingSchool = await execQuery(
-          'SELECT id FROM schools WHERE LOWER(name) = LOWER(?)',
-          [sName]
-        );
-        if (existingSchool.rows.length > 0) {
-          schoolId = Number(existingSchool.rows[0].id);
+        const schoolsRes = await execQuery('SELECT id, name FROM schools');
+        const targetKey = normalizeTextKey(sName);
+        const matched = schoolsRes.rows.find((r) => normalizeTextKey(r.name) === targetKey);
+        if (matched) {
+          schoolId = Number(matched.id);
         } else {
           const ins = await execQuery(
             `INSERT INTO schools (name, address, phone, map_link, notes) VALUES (?, ?, ?, ?, ?)`,
@@ -1638,79 +1645,169 @@ app.use('/api', async (_req, _res, next) => {
         }
       }
 
+      const slotList = Array.isArray(slots) ? slots : [];
+      const classList = Array.isArray(classes) ? classes : [];
+
+      const uniqueDates = Array.from(
+        new Set(
+          slotList
+            .map((s) => String(s?.slotDate || getVietnamDateString(0)).trim())
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        )
+      );
+
+      const [existingClassesRes, teachersRes, existingSlotsRes] = await Promise.all([
+        execQuery('SELECT id, name, has_assistant FROM classes WHERE school_id = ?', [schoolId]),
+        execQuery('SELECT id, full_name FROM teachers'),
+        uniqueDates.length > 0
+          ? execQuery(
+              `SELECT slot_date, start_time, end_time, teacher_id, substitute_teacher_id, assistant_id, substitute_assistant_id, requires_assistant, is_teacher_absent, is_assistant_absent
+               FROM timetable_slots
+               WHERE slot_date IN (${uniqueDates.map(() => '?').join(', ')})`,
+              uniqueDates
+            )
+          : Promise.resolve({ rows: [] }),
+      ]);
+
       const classIdMap = new Map<string, number>();
       const classHasAssistantMap = new Map<number, number>();
-      const existingClassesRes = await execQuery('SELECT id, name, has_assistant FROM classes WHERE school_id = ?', [schoolId]);
       for (const c of existingClassesRes.rows) {
         const cid = Number(c.id);
-        classIdMap.set(String(c.name).trim().toLowerCase(), cid);
+        classIdMap.set(normalizeTextKey(c.name), cid);
         classHasAssistantMap.set(cid, Number(c.has_assistant ?? 1));
       }
 
-      const classList = Array.isArray(classes) ? classes : [];
+      // Collect all missing classes from both classes[] and slots[]
+      const missingClasses = new Map<string, { name: string; gradeLevel: string; room: string }>();
       for (const c of classList) {
         const cName = String(c?.name || '').trim();
-        if (!cName) continue;
-        const key = cName.toLowerCase();
-        if (!classIdMap.has(key)) {
-          const insC = await execQuery(
-            `INSERT INTO classes (school_id, name, grade_level, room, has_assistant) VALUES (?, ?, ?, ?, 1)`,
-            [schoolId, cName, String(c?.gradeLevel || '').trim(), String(c?.room || '').trim()]
-          );
-          const cid = Number(insC.lastInsertRowid);
-          classIdMap.set(key, cid);
-          classHasAssistantMap.set(cid, 1);
-          createdClassesCount += 1;
+        const key = normalizeTextKey(cName);
+        if (cName && !classIdMap.has(key) && !missingClasses.has(key)) {
+          missingClasses.set(key, {
+            name: cName,
+            gradeLevel: String(c?.gradeLevel || '').trim(),
+            room: String(c?.room || '').trim(),
+          });
+        }
+      }
+      for (const s of slotList) {
+        const cName = String(s?.className || '').trim();
+        const key = normalizeTextKey(cName);
+        if (cName && !classIdMap.has(key) && !missingClasses.has(key)) {
+          missingClasses.set(key, {
+            name: cName,
+            gradeLevel: '',
+            room: String(s?.room || '').trim(),
+          });
         }
       }
 
-      // Match teachers by name if any
-      const teachersRes = await execQuery('SELECT id, full_name FROM teachers');
+      const db = getDb();
+      if (missingClasses.size > 0) {
+        const classStmts = Array.from(missingClasses.values()).map((c) => ({
+          sql: `INSERT INTO classes (school_id, name, grade_level, room, has_assistant) VALUES (?, ?, ?, ?, 1)`,
+          args: [schoolId, c.name, c.gradeLevel, c.room],
+        }));
+        await db.batch(classStmts, 'write');
+        createdClassesCount = missingClasses.size;
+
+        const refreshedClasses = await execQuery(
+          'SELECT id, name, has_assistant FROM classes WHERE school_id = ?',
+          [schoolId]
+        );
+        for (const c of refreshedClasses.rows) {
+          const cid = Number(c.id);
+          classIdMap.set(normalizeTextKey(c.name), cid);
+          classHasAssistantMap.set(cid, Number(c.has_assistant ?? 1));
+        }
+      }
+
       const teacherList = teachersRes.rows.map((t) => ({
         id: Number(t.id),
-        name: String(t.full_name).trim().toLowerCase(),
+        name: normalizeTextKey(t.full_name),
       }));
 
-      const slotList = Array.isArray(slots) ? slots : [];
+      // Build in-memory occupancy map: `${personId}|${slotDate}` -> Array<[startMin, endMin]>
+      const occupiedIntervals = new Map<string, Array<[number, number]>>();
+      const addOccupied = (personId: number | null, date: string, sMin: number, eMin: number) => {
+        if (!personId) return;
+        const key = `${personId}|${date}`;
+        const arr = occupiedIntervals.get(key) ?? [];
+        arr.push([sMin, eMin]);
+        occupiedIntervals.set(key, arr);
+      };
+      const hasConflict = (personId: number, date: string, sMin: number, eMin: number): boolean => {
+        const arr = occupiedIntervals.get(`${personId}|${date}`);
+        if (!arr) return false;
+        return arr.some(([a, b]) => sMin < b && eMin > a);
+      };
+
+      for (const r of existingSlotsRes.rows) {
+        const date = String(r.slot_date);
+        const sMin = parseTimeToMinutes(String(r.start_time));
+        const eMin = parseTimeToMinutes(String(r.end_time));
+        if (Number.isNaN(sMin) || Number.isNaN(eMin)) continue;
+        const tAbsent = Number(r.is_teacher_absent ?? 0) === 1;
+        const aAbsent = Number(r.is_assistant_absent ?? 0) === 1;
+        const reqA = Number(r.requires_assistant ?? 1) === 1;
+        const activeT = tAbsent ? Number(r.substitute_teacher_id || 0) : Number(r.teacher_id || 0);
+        const activeA = reqA ? (aAbsent ? Number(r.substitute_assistant_id || 0) : Number(r.assistant_id || 0)) : 0;
+        addOccupied(activeT || null, date, sMin, eMin);
+        addOccupied(activeA || null, date, sMin, eMin);
+      }
+
+      const fallbackTeacherId = defaultTeacherId ? Number(defaultTeacherId) : null;
+      const fallbackAssistantId = defaultAssistantId ? Number(defaultAssistantId) : null;
+
+      const slotStatements: Array<{ sql: string; args: (string | number | null)[] }> = [];
       for (const s of slotList) {
         const cName = String(s?.className || '').trim();
         if (!cName) continue;
-        let classId = classIdMap.get(cName.toLowerCase());
-        if (!classId) {
-          const insC = await execQuery(
-            `INSERT INTO classes (school_id, name, room, has_assistant) VALUES (?, ?, ?, 1)`,
-            [schoolId, cName, String(s?.room || '').trim()]
-          );
-          classId = Number(insC.lastInsertRowid);
-          classIdMap.set(cName.toLowerCase(), classId);
-          classHasAssistantMap.set(classId, 1);
-          createdClassesCount += 1;
-        }
+        const classId = classIdMap.get(normalizeTextKey(cName));
+        if (!classId) continue;
 
         const slotDate = String(s?.slotDate || getVietnamDateString(0));
         const startTime = String(s?.startTime || '08:00');
         const endTime = String(s?.endTime || '09:30');
         if (calcDurationHours(startTime, endTime) <= 0) continue;
 
+        const sMin = parseTimeToMinutes(startTime);
+        const eMin = parseTimeToMinutes(endTime);
+
         let matchedTeacherId: number | null = null;
-        const tName = String(s?.teacherName || '').trim().toLowerCase();
+        const tName = normalizeTextKey(s?.teacherName);
         if (tName) {
           const found = teacherList.find((t) => t.name === tName || t.name.includes(tName) || tName.includes(t.name));
-          if (found) {
-            const conflict = await checkTeacherOverlap(found.id, slotDate, startTime, endTime);
-            if (!conflict) matchedTeacherId = found.id;
+          if (found && !hasConflict(found.id, slotDate, sMin, eMin)) {
+            matchedTeacherId = found.id;
           }
+        } else if (fallbackTeacherId && !hasConflict(fallbackTeacherId, slotDate, sMin, eMin)) {
+          matchedTeacherId = fallbackTeacherId;
         }
 
         const reqAsst = classHasAssistantMap.get(classId) ?? 1;
+        let matchedAssistantId: number | null = null;
+        if (
+          reqAsst === 1 &&
+          fallbackAssistantId &&
+          fallbackAssistantId !== matchedTeacherId &&
+          !hasConflict(fallbackAssistantId, slotDate, sMin, eMin)
+        ) {
+          matchedAssistantId = fallbackAssistantId;
+        }
+
+        if (matchedTeacherId) addOccupied(matchedTeacherId, slotDate, sMin, eMin);
+        if (matchedAssistantId) addOccupied(matchedAssistantId, slotDate, sMin, eMin);
+
         const dow = getDayOfWeekMon1(slotDate);
-        await execQuery(
-          `INSERT INTO timetable_slots (school_id, class_id, teacher_id, requires_assistant, slot_date, day_of_week, period_name, start_time, end_time, subject, room, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
+        slotStatements.push({
+          sql: `INSERT INTO timetable_slots (school_id, class_id, teacher_id, assistant_id, requires_assistant, slot_date, day_of_week, period_name, start_time, end_time, subject, room, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
             schoolId,
             classId,
             matchedTeacherId,
+            matchedAssistantId,
             reqAsst,
             slotDate,
             dow,
@@ -1720,10 +1817,15 @@ app.use('/api', async (_req, _res, next) => {
             String(s?.subject || '').trim(),
             String(s?.room || '').trim(),
             'Nhập từ PDF',
-          ]
-        );
-        createdSlotsCount += 1;
+          ],
+        });
       }
+
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < slotStatements.length; i += CHUNK_SIZE) {
+        await db.batch(slotStatements.slice(i, i + CHUNK_SIZE), 'write');
+      }
+      createdSlotsCount = slotStatements.length;
 
       await runDailyAlertChecks().catch(() => {});
       res.status(201).json({
@@ -1732,6 +1834,7 @@ app.use('/api', async (_req, _res, next) => {
         createdSchool,
         createdClassesCount,
         createdSlotsCount,
+        commitMs: Date.now() - startedAt,
       });
     }
   );
