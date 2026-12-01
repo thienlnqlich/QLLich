@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 export interface ParsedTimetableResult {
   school: {
@@ -33,6 +33,7 @@ const MORNING_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
   3: { start: '09:05', end: '09:50' },
   4: { start: '09:55', end: '10:40' },
   5: { start: '10:45', end: '11:30' },
+  6: { start: '11:35', end: '12:15' },
 };
 
 const AFTERNOON_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
@@ -41,6 +42,7 @@ const AFTERNOON_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
   3: { start: '15:20', end: '16:05' },
   4: { start: '16:10', end: '16:55' },
   5: { start: '17:00', end: '17:45' },
+  6: { start: '17:50', end: '18:30' },
 };
 
 let cachedAiClient: GoogleGenAI | null = null;
@@ -78,8 +80,14 @@ function getMondayOfWeekIso(isoDate: string): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
 function inferGradeLevel(className: string): string {
-  const m = className.trim().match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_-]/);
+  const m = className.trim().match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_.-]/);
   const num = m ? Number(m[1] || m[2]) : NaN;
   if (!Number.isNaN(num) && num >= 1 && num <= 12) {
     return `Khối ${num}`;
@@ -141,7 +149,7 @@ function formatFriendlyGeminiError(err: unknown): Error {
 
   if (statusCode === 503 || upper.includes('UNAVAILABLE') || upper.includes('HIGH DEMAND')) {
     return new Error(
-      'Máy chủ AI Gemini đang quá tải tạm thời (503). Hệ thống đã tự thử lại nhưng vẫn chưa thông suốt — vui lòng bấm "Phân tích lại file PDF" sau vài giây.'
+      'Máy chủ AI Gemini đang quá tải tạm thời (503). Hệ thống đã tự thử lại nhưng vẫn chưa thông suốt — vui lòng bấm "Phân tích lại" sau vài giây.'
     );
   }
   if (statusCode === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
@@ -156,10 +164,10 @@ function formatFriendlyGeminiError(err: unknown): Error {
     upper.includes('PERMISSION_DENIED')
   ) {
     return new Error(
-      'GEMINI_API_KEY không hợp lệ hoặc chưa đủ quyền. Vui lòng kiểm tra lại trong Settings > Secrets (hoặc Environment Variables trên Vercel).'
+      'GEMINI_API_KEY không hợp lệ hoặc chưa đủ quyền. Vui lòng kiểm tra lại trong Settings > Secrets (hoặc Environment Variables).'
     );
   }
-  return new Error(rawMsg || 'Không thể phân tích file PDF.');
+  return new Error(rawMsg || 'Không thể phân tích tài liệu thời khóa biểu.');
 }
 
 function extractJsonText(raw: string | undefined): string {
@@ -168,8 +176,9 @@ function extractJsonText(raw: string | undefined): string {
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
-export async function parseTimetableFromPdf(
-  pdfBuffer: Buffer,
+export async function parseTimetableFromDocument(
+  fileBuffer: Buffer,
+  mimeType: string,
   weekStartDate: string
 ): Promise<ParsedTimetableResult> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -179,17 +188,21 @@ export async function parseTimetableFromPdf(
 
   const startedAt = Date.now();
   const ai = getAiClient(apiKey);
-  const base64Pdf = pdfBuffer.toString('base64');
+  const base64Data = fileBuffer.toString('base64');
+  const isImage = mimeType.startsWith('image/');
 
-  const systemInstruction = `Bạn là bộ trích xuất thời khóa biểu PDF trường học Việt Nam tốc độ cao và chính xác tuyệt đối.
-Quy tắc đọc bảng:
-1. Bảng TKB thường chia 2 phần: "Buổi sáng" (session="morning") và "Buổi chiều" (session="afternoon").
-2. Căn theo đường kẻ cột để xác định chính xác dayOfWeek: THỨ 2=1, THỨ 3=2, THỨ 4=3, THỨ 5=4, THỨ 6=5, THỨ 7=6, CHỦ NHẬT=7. Không được bỏ qua cột trống khiến lệch thứ.
-3. Căn theo đường kẻ hàng trong mỗi buổi để xác định periodNumber (1..5), kể cả khi hàng trên trống.
-4. Ô dạng "6/9 - IC3" tách thành className="6/9", subject="IC3". Bỏ qua ô trống.
-5. Nếu tiêu đề có ngày hiệu lực (vd "Thực hiện từ ngày 30 tháng 11 năm 2026"), đổi thành YYYY-MM-DD vào effectiveMondayDate; nếu không có dùng "${weekStartDate}".
-6. Chỉ điền startTime/endTime (HH:MM) nếu trong file ghi rõ giờ; nếu không ghi thì bỏ trống "".
-7. Chỉ điền teacherName nếu ghi tên người cụ thể; nếu ghi chung chung như "Giáo viên IC3" thì để "".`;
+  const systemInstruction = `Bạn là hệ thống trích xuất thời khóa biểu trường học Việt Nam (từ PDF hoặc ảnh chụp/ảnh màn hình) chính xác tuyệt đối và KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ MÔN HỌC NÀO.
+Quy tắc đọc bảng bắt buộc:
+1. PHẢI TRÍCH XUẤT TOÀN BỘ 100% CÁC MÔN HỌC, TẤT CẢ CÁC KHỐI DÒNG, TẤT CẢ CÁC TRANG VÀ TẤT CẢ CÁC TUẦN có trong file/ảnh. Tuyệt đối KHÔNG cắt bớt, không tóm tắt, không dừng giữa chừng.
+2. Có 2 dạng bảng phổ biến:
+   - Dạng 1 (1 môn/1 GV): Bảng chia "Buổi sáng" (session="morning") và "Buổi chiều" (session="afternoon"), mỗi cột là Thứ 2..Thứ 7, mỗi hàng là Tiết 1..5.
+   - Dạng 2 (Nhiều môn trong 1 tuần): Cột đầu là GV / Bộ môn (vd "THẦY HÒA (Mĩ thuật)", "Toán - Khoa", "KNS", "IC3", "TABN", "STEM", "THẦY VÂN (GDTC)", "THẦY NỞ (GDTC)", "CÔ THỦY (TH-CN)"), cột 2 là TIẾT (1..4/5), các cột ngày (THỨ HAI..THỨ SÁU/THỨ BẢY) chia 2 cột con SÁNG (session="morning") và CHIỀU (session="afternoon"). Trang sau hoặc phần dưới có thể nối tiếp các khối GV/Môn khác mà không lặp lại tiêu đề Thứ — PHẢI đọc tiếp toàn bộ.
+3. Căn theo đường kẻ cột để xác định chính xác dayOfWeek: THỨ HAI/2=1, THỨ BA/3=2, THỨ TƯ/4=3, THỨ NĂM/5=4, THỨ SÁU/6=5, THỨ BẢY/7=6, CHỦ NHẬT=7. Không bỏ qua cột trống khiến lệch thứ.
+4. Căn theo cột TIẾT để xác định periodNumber (1..6), kể cả khi ô trống ở phía trên.
+5. Nếu ô là "6/9 - IC3" tách thành className="6/9", subject="IC3". Nếu ô ở dạng 2 ghi "1.9", "3.8+3.7", "4.9+4.8/(5.8)", "4.8+4.7 (12)/4.9+4.7" thì lấy subject của khối dòng đó; nếu trong ô có mã môn hậu tố (vd "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN") thì tách className="4.9", subject="TH" (hoặc giữ nguyên tên môn hậu tố). Bỏ qua ô trống hoặc chữ "HỌP" / "CHÀO CỜ".
+6. Nếu tài liệu có nhiều tuần hoặc ghi ngày hiệu lực cho từng bảng/tuần (vd "từ tuần 14 – 30/11/2026", "Tuần 15 – 07/12/2026"), chuyển thành YYYY-MM-DD cho weekMondayDate ở từng slot (và effectiveMondayDate chung là thứ 2 của tuần đầu tiên); nếu không ghi ngày thì dùng "${weekStartDate}".
+7. Chỉ điền startTime/endTime (HH:MM) nếu trong tài liệu ghi rõ giờ; nếu không ghi thì bỏ trống "".
+8. Tách tên thầy/cô trong khối GV (vd "THẦY HÒA (Mĩ thuật)" -> teacherName="Thầy Hòa", subject="Mĩ thuật"; "CÔ THỦY (TH-CN)" -> teacherName="Cô Thủy", subject="TH-CN"); nếu khối chỉ ghi tên môn ("IC3", "KNS", "TABN", "STEM", "Toán - Khoa") thì giữ đúng subject đó và để teacherName="".`;
 
   const responseSchema = {
     type: Type.OBJECT,
@@ -198,6 +211,10 @@ Quy tắc đọc bảng:
       schoolAddress: { type: Type.STRING },
       schoolPhone: { type: Type.STRING },
       effectiveMondayDate: { type: Type.STRING },
+      detectedSubjects: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
       slots: {
         type: Type.ARRAY,
         items: {
@@ -205,6 +222,7 @@ Quy tắc đọc bảng:
           properties: {
             className: { type: Type.STRING },
             dayOfWeek: { type: Type.INTEGER },
+            weekMondayDate: { type: Type.STRING },
             session: { type: Type.STRING },
             periodNumber: { type: Type.INTEGER },
             subject: { type: Type.STRING },
@@ -213,32 +231,34 @@ Quy tắc đọc bảng:
             teacherName: { type: Type.STRING },
             room: { type: Type.STRING },
           },
-          required: ['className', 'dayOfWeek', 'session', 'periodNumber'],
+          required: ['className', 'dayOfWeek', 'session', 'periodNumber', 'subject'],
         },
       },
     },
-    required: ['schoolName', 'slots'],
+    required: ['schoolName', 'detectedSubjects', 'slots'],
   };
 
   const contents = {
     parts: [
       {
         inlineData: {
-          mimeType: 'application/pdf',
-          data: base64Pdf,
+          mimeType,
+          data: base64Data,
         },
       },
       {
-        text: 'Trích xuất nhanh tên trường, ngày hiệu lực và danh sách các tiết có dữ liệu từ file PDF này.',
+        text: isImage
+          ? 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trong ảnh vào detectedSubjects (không sót môn nào). Bước 2: Đọc toàn bộ từ trên xuống dưới, trái sang phải để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN vào slots.'
+          : 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trên mọi trang PDF vào detectedSubjects (không sót môn nào). Bước 2: Đọc toàn bộ từng trang từ trên xuống dưới để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN và MỌI TUẦN vào slots.',
       },
     ],
   };
 
-  const attempts: Array<{ model: string; useLowThinking: boolean; delayBeforeMs: number }> = [
-    { model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 0 },
-    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayBeforeMs: 350 },
-    { model: 'gemini-4-hydrogen', useLowThinking: true, delayBeforeMs: 900 },
-    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayBeforeMs: 1400 },
+  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
+    { model: 'gemini-4-hydrogen', delayBeforeMs: 0 },
+    { model: 'gemini-3.1-flash-lite', delayBeforeMs: 350 },
+    { model: 'gemini-4-hydrogen', delayBeforeMs: 900 },
+    { model: 'gemini-3.1-flash-lite', delayBeforeMs: 1400 },
   ];
 
   let responseText: string | undefined;
@@ -254,9 +274,7 @@ Quy tắc đọc bảng:
         contents,
         config: {
           systemInstruction,
-          ...(attempt.useLowThinking
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : {}),
+          maxOutputTokens: 65536,
           responseMimeType: 'application/json',
           responseSchema,
         },
@@ -271,7 +289,7 @@ Quy tắc đọc bảng:
         throw formatFriendlyGeminiError(err);
       }
       console.warn(
-        `Gemini PDF parse retry (${attempt.model}) due to transient error:`,
+        `Gemini timetable parse retry (${attempt.model}) due to transient error:`,
         err instanceof Error ? err.message : err
       );
     }
@@ -290,6 +308,7 @@ Quy tắc đọc bảng:
     slots?: Array<{
       className?: string;
       dayOfWeek?: number;
+      weekMondayDate?: string;
       session?: string;
       periodNumber?: number;
       subject?: string;
@@ -307,17 +326,6 @@ Quy tắc đọc bảng:
     ? getMondayOfWeekIso(String(parsed.effectiveMondayDate).trim())
     : fallbackMonday;
 
-  const dateCache = new Map<number, string>();
-  const computeDateFromDow = (dow: number): string => {
-    const cached = dateCache.get(dow);
-    if (cached) return cached;
-    const [y, m, d] = baseMonday.split('-').map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, d + (dow - 1)));
-    const iso = dt.toISOString().slice(0, 10);
-    dateCache.set(dow, iso);
-    return iso;
-  };
-
   const seenSlotKeys = new Set<string>();
   const normalizedSlots: ParsedTimetableResult['slots'] = [];
 
@@ -326,15 +334,20 @@ Quy tắc đọc bảng:
     const dow = Math.min(7, Math.max(1, Math.round(Number(s.dayOfWeek || 1))));
     const sessStr = String(s.session || '').trim().toLowerCase();
     const isAfternoon = sessStr === 'afternoon' || sessStr === 'chiều' || sessStr === 'pm' || sessStr === 'a';
-    const periodNum = Math.min(5, Math.max(1, Math.round(Number(s.periodNumber || 1))));
+    const periodNum = Math.min(6, Math.max(1, Math.round(Number(s.periodNumber || 1))));
     const defaults = isAfternoon ? AFTERNOON_PERIOD_TIMES[periodNum] : MORNING_PERIOD_TIMES[periodNum];
 
     const { className, subject } = normalizeSlotTuple(s);
     if (!className) continue;
 
+    const rawSlotMonday = String(s.weekMondayDate || '').trim();
+    const slotMonday = /^\d{4}-\d{2}-\d{2}$/.test(rawSlotMonday)
+      ? getMondayOfWeekIso(rawSlotMonday)
+      : baseMonday;
+
     const startTime = normalizeTime(s.startTime, defaults.start);
     const endTime = normalizeTime(s.endTime, defaults.end);
-    const slotDate = computeDateFromDow(dow);
+    const slotDate = addDaysIso(slotMonday, dow - 1);
     const periodLabel = `${isAfternoon ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`;
 
     const dedupKey = `${className.toLowerCase()}|${slotDate}|${startTime}|${endTime}|${subject.toLowerCase()}`;
@@ -354,10 +367,12 @@ Quy tắc đọc bảng:
     });
   }
 
-  // Sort chronologically by dayOfWeek -> startTime -> className
+  // Sort chronologically by slotDate -> dayOfWeek -> startTime -> subject -> className
   normalizedSlots.sort((a, b) => {
+    if (a.slotDate !== b.slotDate) return a.slotDate.localeCompare(b.slotDate);
     if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
     if (a.startTime !== b.startTime) return a.startTime.localeCompare(b.startTime);
+    if (a.subject !== b.subject) return a.subject.localeCompare(b.subject, 'vi');
     return a.className.localeCompare(b.className, 'vi', { numeric: true });
   });
 
@@ -377,16 +392,26 @@ Quy tắc đọc bảng:
     a.name.localeCompare(b.name, 'vi', { numeric: true })
   );
 
+  const effectiveMondayDate =
+    normalizedSlots.length > 0 ? getMondayOfWeekIso(normalizedSlots[0].slotDate) : baseMonday;
+
   return {
     school: {
-      name: String(parsed.schoolName || 'Trường mới từ PDF').trim(),
+      name: String(parsed.schoolName || (isImage ? 'Trường mới từ Hình ảnh' : 'Trường mới từ PDF')).trim(),
       address: String(parsed.schoolAddress || '').trim(),
       phone: String(parsed.schoolPhone || '').trim(),
       mapLink: '',
     },
     classes,
     slots: normalizedSlots,
-    effectiveMondayDate: baseMonday,
+    effectiveMondayDate,
     parseMs: Date.now() - startedAt,
   };
+}
+
+export async function parseTimetableFromPdf(
+  pdfBuffer: Buffer,
+  weekStartDate: string
+): Promise<ParsedTimetableResult> {
+  return parseTimetableFromDocument(pdfBuffer, 'application/pdf', weekStartDate);
 }

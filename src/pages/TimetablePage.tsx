@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Ban,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   CopyCheck,
   Edit3,
   FileUp,
@@ -37,6 +39,7 @@ interface TimetablePageProps {
   teachers: Teacher[];
   focusRequest?: {
     schoolId?: number;
+    weekStartDate?: string;
     viewMode?: 'grid' | 'detailed';
     nonce: number;
   } | null;
@@ -119,11 +122,14 @@ export function TimetablePage({
 }: TimetablePageProps) {
   const [viewMode, setViewMode] = useState<'grid' | 'detailed'>(focusRequest?.viewMode || 'grid');
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
   const [selectedSchoolId, setSelectedSchoolId] = useState<number>(
     focusRequest?.schoolId || schools[0]?.id || 0
   );
   const [selectedClassId, setSelectedClassId] = useState<number>(0);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
+  const [selectedSubject, setSelectedSubject] = useState<string>('');
+  const [paginateBySubject, setPaginateBySubject] = useState<boolean>(true);
   const [showSunday, setShowSunday] = useState(false);
   const [weekStart, setWeekStart] = useState<string>(getMondayOfWeek(getTodayIso()));
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
@@ -247,9 +253,14 @@ export function TimetablePage({
       setSelectedSchoolId(focusRequest.schoolId);
       setSelectedClassId(0);
     }
+    if (focusRequest.weekStartDate && /^\d{4}-\d{2}-\d{2}$/.test(focusRequest.weekStartDate)) {
+      setWeekStart(getMondayOfWeek(focusRequest.weekStartDate));
+    }
     if (focusRequest.viewMode) {
       setViewMode(focusRequest.viewMode);
     }
+    setReloadTick((t) => t + 1);
+    setDetailRefreshTick((t) => t + 1);
   }, [focusRequest]);
 
   useEffect(() => {
@@ -333,7 +344,7 @@ export function TimetablePage({
 
   useEffect(() => {
     fetchSlots();
-  }, [selectedSchoolId, selectedClassId, selectedTeacherId, weekStart]);
+  }, [selectedSchoolId, selectedClassId, selectedTeacherId, weekStart, reloadTick]);
 
   const openAddSlot = (
     defaultDate?: string,
@@ -844,7 +855,35 @@ export function TimetablePage({
     }
   };
 
-  const unassignedCount = slots.filter((s) => {
+  const subjectCountMap = new Map<string, number>();
+  for (const s of slots) {
+    const subj = (s.subject || '').trim() || 'Chưa rõ môn';
+    subjectCountMap.set(subj, (subjectCountMap.get(subj) || 0) + 1);
+  }
+  const availableSubjects = Array.from(subjectCountMap.keys()).sort((a, b) =>
+    a.localeCompare(b, 'vi')
+  );
+
+  const activeSubjectForView =
+    availableSubjects.length > 1
+      ? paginateBySubject
+        ? availableSubjects.includes(selectedSubject)
+          ? selectedSubject
+          : availableSubjects[0]
+        : availableSubjects.includes(selectedSubject)
+          ? selectedSubject
+          : ''
+      : '';
+
+  const activeSubjectIdx = activeSubjectForView
+    ? availableSubjects.indexOf(activeSubjectForView)
+    : -1;
+
+  const displayedSlots = activeSubjectForView
+    ? slots.filter((s) => ((s.subject || '').trim() || 'Chưa rõ môn') === activeSubjectForView)
+    : slots;
+
+  const unassignedCount = displayedSlots.filter((s) => {
     if (Number(s.is_cancelled || 0) === 1) return false;
     const missingMain = !s.teacher_id || (Number(s.is_teacher_absent || 0) === 1 && !s.substitute_teacher_id);
     const reqAsst = Number(s.requires_assistant ?? 1) === 1;
@@ -862,18 +901,23 @@ export function TimetablePage({
     ? schoolClasses.find((c) => c.id === selectedClassId)
     : null;
 
-  const sheetSubtitle = activeTeacherObj
-    ? `Giáo viên: ${activeTeacherObj.full_name}`
-    : activeClassObj
-      ? `Lớp ${activeClassObj.name}`
-      : 'Lịch giảng dạy toàn trường';
+  const sheetSubtitle = [
+    activeTeacherObj
+      ? `Giáo viên: ${activeTeacherObj.full_name}`
+      : activeClassObj
+        ? `Lớp ${activeClassObj.name}`
+        : 'Lịch giảng dạy toàn trường',
+    activeSubjectForView ? `Môn: ${activeSubjectForView}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const renderSessionTable = (
     title: string,
     sessionKey: 'morning' | 'afternoon',
     periods: typeof MORNING_PERIODS
   ) => {
-    const sessionSlots = slots.filter((s) => getSlotSession(s) === sessionKey);
+    const sessionSlots = displayedSlots.filter((s) => getSlotSession(s) === sessionKey);
 
     return (
       <div className="space-y-2">
@@ -1237,7 +1281,7 @@ export function TimetablePage({
             Thời khóa biểu &amp; Phân công GVNN
           </h1>
           <p className="text-sm text-slate-500">
-            Hiển thị theo mẫu Thời khóa biểu chính thức (Buổi sáng / Buổi chiều), hỗ trợ nhập PDF, phân công GV và đồng bộ cả tháng.
+            Hiển thị theo mẫu Thời khóa biểu chính thức (Buổi sáng / Buổi chiều), hỗ trợ nhập Ảnh, PDF (1 môn &amp; nhiều môn), Word, Excel, phân trang theo môn/tuần và đồng bộ cả tháng.
           </p>
         </div>
 
@@ -1283,7 +1327,7 @@ export function TimetablePage({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <FileUp className="h-4 w-4 text-teal-700" />
-            Đọc PDF TKB
+            Nhập Ảnh / PDF / Word / Excel
           </button>
           <button
             type="button"
@@ -1415,6 +1459,34 @@ export function TimetablePage({
             />
           </div>
 
+          {availableSubjects.length > 1 && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-500">Môn học</label>
+              <SearchableSelect
+                value={activeSubjectForView}
+                onChange={(val) => {
+                  if (!val) {
+                    setPaginateBySubject(false);
+                    setSelectedSubject('');
+                  } else {
+                    setPaginateBySubject(true);
+                    setSelectedSubject(val);
+                  }
+                }}
+                searchPlaceholder="Tìm môn học..."
+                menuMinWidth={200}
+                options={[
+                  { value: '', label: `Gộp tất cả môn (${availableSubjects.length})` },
+                  ...availableSubjects.map((subj) => ({
+                    value: subj,
+                    label: `${subj} (${subjectCountMap.get(subj) || 0} tiết)`,
+                  })),
+                ]}
+                className="min-w-[170px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+          )}
+
           <label className="inline-flex items-center gap-1.5 pb-2 text-xs font-medium text-slate-600">
             <input
               type="checkbox"
@@ -1456,6 +1528,105 @@ export function TimetablePage({
           <span>
             Tuần này hiện có <strong className="font-mono-num">{unassignedCount}</strong> tiết học còn thiếu GV chính hoặc Trợ giảng (hoặc chưa có người dạy thay). Nhấp trực tiếp trong ô để phân công hoặc điều chỉnh chế độ trợ giảng.
           </span>
+        </div>
+      )}
+
+      {availableSubjects.length > 1 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Phân trang theo môn · Tuần{' '}
+                <span className="font-mono-num">
+                  {weekStart.slice(8, 10)}/{weekStart.slice(5, 7)} – {weekEnd.slice(8, 10)}/{weekEnd.slice(5, 7)}
+                </span>{' '}
+                ({availableSubjects.length} môn · {slots.length} tiết)
+              </span>
+              <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaginateBySubject(true);
+                    if (!activeSubjectForView && availableSubjects[0]) {
+                      setSelectedSubject(availableSubjects[0]);
+                    }
+                  }}
+                  className={`rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    paginateBySubject
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Mỗi trang 1 môn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaginateBySubject(false);
+                    setSelectedSubject('');
+                  }}
+                  className={`rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    !paginateBySubject
+                      ? 'bg-teal-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Gộp tất cả môn
+                </button>
+              </div>
+            </div>
+
+            {paginateBySubject && activeSubjectIdx >= 0 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={activeSubjectIdx <= 0}
+                  onClick={() => setSelectedSubject(availableSubjects[activeSubjectIdx - 1])}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Trang trước
+                </button>
+                <span className="font-mono-num px-1.5 text-xs font-semibold text-slate-800">
+                  Trang {activeSubjectIdx + 1} / {availableSubjects.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={activeSubjectIdx >= availableSubjects.length - 1}
+                  onClick={() => setSelectedSubject(availableSubjects[activeSubjectIdx + 1])}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Trang sau
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {availableSubjects.map((subj, idx) => {
+              const isCurrent = paginateBySubject
+                ? subj === activeSubjectForView
+                : selectedSubject === subj;
+              return (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => {
+                    setPaginateBySubject(true);
+                    setSelectedSubject(subj);
+                  }}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    isCurrent
+                      ? 'border-teal-700 bg-teal-700 text-white shadow-xs'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-400 hover:bg-teal-50/50'
+                  }`}
+                >
+                  {idx + 1}. {subj} ({subjectCountMap.get(subj) || 0})
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

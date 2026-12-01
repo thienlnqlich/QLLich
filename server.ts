@@ -21,12 +21,12 @@ import {
   verifyPassword,
 } from './server/auth.ts';
 import { runDailyAlertChecks } from './server/alerts.ts';
-import { parseTimetableFromPdf } from './server/pdfParser.ts';
+import { parseTimetableFromDocument } from './server/pdfParser.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: 20 * 1024 * 1024 },
 });
 
 function parseTimeToMinutes(timeStr: string): number {
@@ -1824,21 +1824,46 @@ app.use('/api', async (_req, _res, next) => {
     async (req: AuthedRequest, res: Response) => {
       try {
         if (!req.file) {
-          res.status(400).json({ error: 'Vui lòng tải lên một file PDF.' });
+          res.status(400).json({ error: 'Vui lòng tải lên file PDF hoặc hình ảnh thời khóa biểu.' });
           return;
         }
-        if (req.file.mimetype !== 'application/pdf' && !req.file.originalname.toLowerCase().endsWith('.pdf')) {
-          res.status(400).json({ error: 'Chỉ hỗ trợ định dạng file .pdf.' });
+        const lowerName = req.file.originalname.toLowerCase();
+        const rawMime = (req.file.mimetype || '').toLowerCase();
+        let resolvedMime = '';
+
+        if (rawMime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+          resolvedMime = 'application/pdf';
+        } else if (rawMime === 'image/png' || lowerName.endsWith('.png')) {
+          resolvedMime = 'image/png';
+        } else if (
+          rawMime === 'image/jpeg' ||
+          rawMime === 'image/jpg' ||
+          lowerName.endsWith('.jpg') ||
+          lowerName.endsWith('.jpeg')
+        ) {
+          resolvedMime = 'image/jpeg';
+        } else if (rawMime === 'image/webp' || lowerName.endsWith('.webp')) {
+          resolvedMime = 'image/webp';
+        } else if (rawMime === 'image/gif' || lowerName.endsWith('.gif')) {
+          resolvedMime = 'image/gif';
+        } else if (rawMime === 'image/bmp' || lowerName.endsWith('.bmp')) {
+          resolvedMime = 'image/bmp';
+        }
+
+        if (!resolvedMime) {
+          res.status(400).json({
+            error: 'Chỉ hỗ trợ file PDF (.pdf) hoặc hình ảnh (.png, .jpg, .jpeg, .webp, .gif, .bmp).',
+          });
           return;
         }
 
         const weekStartDate = String(req.body?.weekStartDate || getVietnamDateString(0));
-        const parsed = await parseTimetableFromPdf(req.file.buffer, weekStartDate);
+        const parsed = await parseTimetableFromDocument(req.file.buffer, resolvedMime, weekStartDate);
         res.json({ parsed });
       } catch (err) {
-        console.error('PDF parse error:', err);
+        console.error('Timetable document parse error:', err);
         res.status(500).json({
-          error: err instanceof Error ? err.message : 'Không thể đọc nội dung file PDF.',
+          error: err instanceof Error ? err.message : 'Không thể đọc nội dung tài liệu thời khóa biểu.',
         });
       }
     }
@@ -1882,7 +1907,7 @@ app.use('/api', async (_req, _res, next) => {
               String(school?.address || '').trim(),
               String(school?.phone || '').trim(),
               sanitizeSafeUrl(String(school?.mapLink || '')),
-              'Tạo tự động từ file PDF thời khóa biểu',
+              'Tạo tự động từ file thời khóa biểu',
             ]
           );
           schoolId = Number(ins.lastInsertRowid);
@@ -2022,7 +2047,21 @@ app.use('/api', async (_req, _res, next) => {
         let matchedTeacherId: number | null = null;
         const tName = normalizeTextKey(s?.teacherName);
         if (tName) {
-          const found = teacherList.find((t) => t.name === tName || t.name.includes(tName) || tName.includes(t.name));
+          const strippedTName = tName.replace(/^(thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss)\s+/i, '').trim();
+          let found = teacherList.find((t) => t.name === tName || t.name.includes(tName) || tName.includes(t.name));
+          if (!found && strippedTName && strippedTName.length >= 2) {
+            const candidates = teacherList.filter((t) => {
+              const words = t.name.split(' ');
+              return (
+                t.name === strippedTName ||
+                words[words.length - 1] === strippedTName ||
+                t.name.endsWith(` ${strippedTName}`)
+              );
+            });
+            if (candidates.length === 1) {
+              found = candidates[0];
+            }
+          }
           if (found && !hasConflict(found.id, slotDate, sMin, eMin)) {
             matchedTeacherId = found.id;
           }

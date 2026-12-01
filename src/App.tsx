@@ -53,6 +53,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
   const [timetableFocus, setTimetableFocus] = useState<{
     schoolId?: number;
+    weekStartDate?: string;
     viewMode?: 'grid' | 'detailed';
     nonce: number;
   } | null>(null);
@@ -316,7 +317,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
             >
               <FileUp className="h-3.5 w-3.5" />
-              Đọc TKB PDF
+              Nhập Ảnh / PDF / Word / Excel
             </button>
           </div>
         </header>
@@ -439,8 +440,16 @@ export default function App() {
         schools={schools}
         teachers={teachers}
         onClose={() => setPdfModalOpen(false)}
-        onSuccess={() => {
+        onSuccess={(info) => {
           refreshAllData();
+          if (info?.schoolId || info?.weekStartDate) {
+            setTimetableFocus({
+              schoolId: info.schoolId,
+              weekStartDate: info.weekStartDate,
+              viewMode: 'grid',
+              nonce: Date.now(),
+            });
+          }
           setActiveTab('timetable');
         }}
       />

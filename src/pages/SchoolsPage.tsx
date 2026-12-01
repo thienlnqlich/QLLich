@@ -310,7 +310,7 @@ export function SchoolsPage({
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900">Trường học &amp; Lớp học</h1>
           <p className="text-sm text-slate-500">
-            Quản lý danh sách trường, tọa độ bản đồ Google Maps, danh sách lớp và nhập nhanh từ PDF.
+            Quản lý danh sách trường, tọa độ bản đồ Google Maps, danh sách lớp và nhập nhanh từ PDF / Word / Excel.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -320,7 +320,7 @@ export function SchoolsPage({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <FileUp className="h-4 w-4 text-teal-700" />
-            Đọc Trường &amp; TKB từ PDF
+            Nhập Trường &amp; TKB (PDF / Word / Excel)
           </button>
           {canEditSchools && (
             <button
