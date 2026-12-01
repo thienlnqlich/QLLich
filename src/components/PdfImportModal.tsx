@@ -17,9 +17,14 @@ import {
   List,
 } from 'lucide-react';
 import { addDaysIso, apiFetch, getMondayOfWeek, getTodayIso } from '../lib/api';
-import { parseTimetablePdfLocally, preloadLocalPdfParser } from '../lib/localPdfParser';
+import {
+  parseTimetablePdfLocally,
+  preloadLocalPdfParser,
+  renderPdfPagesToImages,
+} from '../lib/localPdfParser';
 import { parseTimetableExcelLocally, parseTimetableWordLocally } from '../lib/officeParser';
 import { SearchableSelect } from './SearchableSelect';
+import { SubjectFilterDropdown, type SubjectItemInfo } from './SubjectFilterDropdown';
 import type { ParsedPdfResult, School, Teacher } from '../types';
 
 interface PdfImportModalProps {
@@ -37,6 +42,17 @@ const DAY_NAMES = ['', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'T
 
 function normalizeSchoolKey(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function normalizeSubjectKey(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function formatDdMm(iso: string): string {
@@ -123,6 +139,125 @@ function parseSlotSessionAndPeriod(periodName: string, startTime: string): {
   return { session: isAfternoon ? 'afternoon' : 'morning', periodNum };
 }
 
+function mergeParsedTimetableResults(
+  results: ParsedPdfResult[],
+  fallbackMonday: string,
+  startedAtMs: number
+): ParsedPdfResult {
+  const first = results[0];
+  let schoolName = '';
+  let schoolAddress = '';
+  let schoolPhone = '';
+  let schoolMapLink = '';
+  const detectedSet = new Set<string>();
+  const slotMap = new Map<string, ParsedPdfResult['slots'][number]>();
+
+  for (const res of results) {
+    const rawName = (res.school?.name || '').trim();
+    if (
+      !schoolName ||
+      (/^trường mới từ/i.test(schoolName) && rawName && !/^trường mới từ/i.test(rawName))
+    ) {
+      schoolName = rawName;
+    }
+    if (!schoolAddress && res.school?.address) schoolAddress = res.school.address.trim();
+    if (!schoolPhone && res.school?.phone) schoolPhone = res.school.phone.trim();
+    if (!schoolMapLink && res.school?.mapLink) schoolMapLink = res.school.mapLink.trim();
+
+    for (const subj of res.detectedSubjects ?? []) {
+      const cleaned = subj.trim();
+      if (cleaned) detectedSet.add(cleaned);
+    }
+
+    for (const slot of res.slots ?? []) {
+      const cleanedSubject = (slot.subject || '').trim() || 'English';
+      detectedSet.add(cleanedSubject);
+      const key = `${slot.className.trim().toLowerCase()}|${slot.slotDate}|${slot.startTime}|${slot.endTime}|${cleanedSubject.toLowerCase()}`;
+      const existing = slotMap.get(key);
+      if (!existing) {
+        slotMap.set(key, { ...slot, subject: cleanedSubject });
+      } else {
+        if (!existing.teacherName && slot.teacherName) existing.teacherName = slot.teacherName;
+        if (!existing.room && slot.room) existing.room = slot.room;
+      }
+    }
+  }
+
+  const mergedSlots = Array.from(slotMap.values()).sort((a, b) => {
+    if (a.slotDate !== b.slotDate) return a.slotDate.localeCompare(b.slotDate);
+    if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+    if (a.startTime !== b.startTime) return a.startTime.localeCompare(b.startTime);
+    if (a.subject !== b.subject) return a.subject.localeCompare(b.subject, 'vi');
+    return a.className.localeCompare(b.className, 'vi', { numeric: true });
+  });
+
+  const classMap = new Map<string, ParsedPdfResult['classes'][number]>();
+  for (const res of results) {
+    for (const cls of res.classes ?? []) {
+      const key = cls.name.trim().toLowerCase();
+      if (key && !classMap.has(key)) {
+        classMap.set(key, cls);
+      }
+    }
+  }
+  for (const slot of mergedSlots) {
+    const key = slot.className.trim().toLowerCase();
+    if (key && !classMap.has(key)) {
+      const m = slot.className.match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_.-]/);
+      const num = m ? Number(m[1] || m[2]) : NaN;
+      classMap.set(key, {
+        name: slot.className,
+        gradeLevel: !Number.isNaN(num) && num >= 1 && num <= 12 ? `Khối ${num}` : '',
+        room: slot.room || '',
+      });
+    }
+  }
+
+  const classes = Array.from(classMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'vi', { numeric: true })
+  );
+
+  const effectiveMondayDate =
+    mergedSlots.length > 0
+      ? getMondayOfWeek(mergedSlots[0].slotDate)
+      : first?.effectiveMondayDate || fallbackMonday;
+
+  return {
+    school: {
+      name: schoolName || 'Trường mới từ PDF',
+      address: schoolAddress,
+      phone: schoolPhone,
+      mapLink: schoolMapLink,
+    },
+    classes,
+    slots: mergedSlots,
+    effectiveMondayDate,
+    parseMs: Math.round(performance.now() - startedAtMs),
+    detectedSubjects: Array.from(detectedSet),
+    skippedSubjects: [],
+  };
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
+}
+
 export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: PdfImportModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [fileKind, setFileKind] = useState<ImportFileKind>('pdf');
@@ -133,11 +268,13 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
   const [defaultTeacherId, setDefaultTeacherId] = useState<string>('');
   const [defaultAssistantId, setDefaultAssistantId] = useState<string>('');
   const [parsing, setParsing] = useState(false);
+  const [progressMsg, setProgressMsg] = useState('');
   const [parseSource, setParseSource] = useState<ParseSource | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const [parsed, setParsed] = useState<ParsedPdfResult | null>(null);
+  const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
 
   // Pagination: 1 subject / week per page
   const [paginationMode, setPaginationMode] = useState<'paged' | 'all'>('paged');
@@ -168,6 +305,46 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     return () => window.clearInterval(id);
   }, [parsing]);
 
+  const subjectInfos = useMemo<SubjectItemInfo[]>(() => {
+    if (!parsed) return [];
+    const map = new Map<string, { name: string; slotCount: number; weeks: Set<string> }>();
+    for (const slot of parsed.slots) {
+      const displayName = (slot.subject || '').trim() || 'Chưa rõ môn';
+      const key = normalizeSubjectKey(displayName);
+      const weekMon = /^\d{4}-\d{2}-\d{2}$/.test(slot.slotDate)
+        ? getMondayOfWeek(slot.slotDate)
+        : weekStartDate;
+      const existing = map.get(key);
+      if (existing) {
+        existing.slotCount += 1;
+        existing.weeks.add(weekMon);
+      } else {
+        map.set(key, { name: displayName, slotCount: 1, weeks: new Set([weekMon]) });
+      }
+    }
+    return Array.from(map.values())
+      .map((item) => ({
+        name: item.name,
+        slotCount: item.slotCount,
+        weekCount: item.weeks.size,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  }, [parsed, weekStartDate]);
+
+  const selectedSubjectKeySet = useMemo(
+    () => new Set(selectedSubjects.map((s) => normalizeSubjectKey(s))),
+    [selectedSubjects]
+  );
+
+  const activeSlotEntries = useMemo(() => {
+    if (!parsed) return [];
+    return parsed.slots
+      .map((slot, idx) => ({ slot, idx }))
+      .filter(({ slot }) =>
+        selectedSubjectKeySet.has(normalizeSubjectKey((slot.subject || '').trim() || 'Chưa rõ môn'))
+      );
+  }, [parsed, selectedSubjectKeySet]);
+
   const weekSubjectPages = useMemo(() => {
     if (!parsed) return [];
     const pageMap = new Map<
@@ -180,7 +357,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
       }
     >();
 
-    parsed.slots.forEach((slot, idx) => {
+    activeSlotEntries.forEach(({ slot, idx }) => {
       const weekMonday = /^\d{4}-\d{2}-\d{2}$/.test(slot.slotDate)
         ? getMondayOfWeek(slot.slotDate)
         : weekStartDate;
@@ -198,7 +375,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
       if (a.weekMonday !== b.weekMonday) return a.weekMonday.localeCompare(b.weekMonday);
       return a.subject.localeCompare(b.subject, 'vi');
     });
-  }, [parsed, weekStartDate]);
+  }, [parsed, activeSlotEntries, weekStartDate]);
 
   const uniqueWeeks = useMemo(
     () => Array.from(new Set(weekSubjectPages.map((p) => p.weekMonday))).sort(),
@@ -210,6 +387,35 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     [weekSubjectPages]
   );
 
+  const activeClasses = useMemo(() => {
+    if (!parsed) return [];
+    const usedKeys = new Set(
+      activeSlotEntries.map(({ slot }) => slot.className.trim().toLowerCase()).filter(Boolean)
+    );
+    const classMap = new Map<string, ParsedPdfResult['classes'][number]>();
+    for (const c of parsed.classes) {
+      const k = c.name.trim().toLowerCase();
+      if (usedKeys.has(k) && !classMap.has(k)) {
+        classMap.set(k, c);
+      }
+    }
+    for (const { slot } of activeSlotEntries) {
+      const k = slot.className.trim().toLowerCase();
+      if (k && !classMap.has(k)) {
+        const m = slot.className.match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_.-]/);
+        const num = m ? Number(m[1] || m[2]) : NaN;
+        classMap.set(k, {
+          name: slot.className,
+          gradeLevel: !Number.isNaN(num) && num >= 1 && num <= 12 ? `Khối ${num}` : '',
+          room: slot.room || '',
+        });
+      }
+    }
+    return Array.from(classMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'vi', { numeric: true })
+    );
+  }, [parsed, activeSlotEntries]);
+
   const safePageIdx =
     weekSubjectPages.length > 0 ? Math.min(currentPageIdx, weekSubjectPages.length - 1) : 0;
   const activePage = weekSubjectPages[safePageIdx] || null;
@@ -217,10 +423,12 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
   const visiblePreviewSlots = useMemo(() => {
     if (!parsed) return [];
     if (paginationMode === 'all' || !activePage) {
-      return parsed.slots.map((slot, idx) => ({ slot, idx }));
+      return activeSlotEntries;
     }
-    return activePage.slotIndices.map((idx) => ({ slot: parsed.slots[idx], idx }));
-  }, [parsed, paginationMode, activePage]);
+    return activePage.slotIndices
+      .filter((idx) => Boolean(parsed.slots[idx]))
+      .map((idx) => ({ slot: parsed.slots[idx], idx }));
+  }, [parsed, paginationMode, activePage, activeSlotEntries]);
 
   if (!open) return null;
 
@@ -238,11 +446,147 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
         setTargetSchoolId(String(found.id));
       }
     }
+    const subjMap = new Map<string, string>();
+    for (const s of nextParsed.slots ?? []) {
+      const displayName = (s.subject || '').trim() || 'Chưa rõ môn';
+      const key = normalizeSubjectKey(displayName);
+      if (!subjMap.has(key)) subjMap.set(key, displayName);
+    }
+    setSelectedSubjects(
+      Array.from(subjMap.values()).sort((a, b) => a.localeCompare(b, 'vi'))
+    );
     setCurrentPageIdx(0);
     setPaginationMode('paged');
     setPreviewLayout('grid');
     setParseSource(source);
     setParsed(nextParsed);
+  };
+
+  const uploadForAiParse = async (
+    fileOrBlob: Blob,
+    fileName: string,
+    effectiveMonday: string,
+    contextHint?: Record<string, unknown>
+  ): Promise<ParsedPdfResult> => {
+    const formData = new FormData();
+    formData.append('file', fileOrBlob, fileName);
+    formData.append('weekStartDate', effectiveMonday);
+    if (contextHint) {
+      formData.append('contextHint', JSON.stringify(contextHint));
+    }
+    const res = await apiFetch<{ parsed: ParsedPdfResult }>('/api/pdf/parse-timetable', {
+      method: 'POST',
+      body: formData,
+    });
+    return res.parsed;
+  };
+
+  const runPdfWithPageImages = async (
+    pdfFile: File,
+    effectiveMonday: string,
+    options?: { onlyPages?: number[]; baseLocalResult?: ParsedPdfResult }
+  ): Promise<ParsedPdfResult> => {
+    const startedAtMs = performance.now();
+    try {
+      setProgressMsg('Đang tách từng trang PDF thành ảnh nét cao...');
+      const renderedPages = await renderPdfPagesToImages(pdfFile, options?.onlyPages);
+      if (renderedPages.length === 0) {
+        return await uploadForAiParse(pdfFile, pdfFile.name, effectiveMonday);
+      }
+
+      const totalPagesToAi = renderedPages.length;
+
+      if (options?.baseLocalResult) {
+        const base = options.baseLocalResult;
+        const lastLocalSlot = base.slots[base.slots.length - 1];
+        const hint = {
+          schoolName: base.school?.name || '',
+          effectiveMondayDate: base.effectiveMondayDate || effectiveMonday,
+          columnLayoutSummary: base.columnLayoutSummary || '',
+          lastSubject: lastLocalSlot?.subject || '',
+          lastTeacherName: lastLocalSlot?.teacherName || '',
+          totalPages: totalPagesToAi,
+        };
+
+        let done = 0;
+        setProgressMsg(`Đang đọc song song ${totalPagesToAi} trang scan bằng AI...`);
+        const pageResults = await runWithConcurrency(renderedPages, 3, async (pg) => {
+          const parsedPg = await uploadForAiParse(
+            pg.blob,
+            `${pdfFile.name}-page-${pg.pageNumber}.jpg`,
+            effectiveMonday,
+            { ...hint, pageNumber: pg.pageNumber }
+          );
+          done += 1;
+          setProgressMsg(`Đã đọc xong ${done}/${totalPagesToAi} trang scan...`);
+          return parsedPg;
+        });
+
+        return mergeParsedTimetableResults([base, ...pageResults], effectiveMonday, startedAtMs);
+      }
+
+      // Standard scanned PDF: parse first page to capture header/column layout & school metadata
+      const firstPage = renderedPages[0];
+      setProgressMsg(
+        totalPagesToAi > 1
+          ? `Đang đọc trang ${firstPage.pageNumber}/${totalPagesToAi} (lấy tiêu đề cột & trường)...`
+          : 'Đang nhận diện toàn bộ thời khóa biểu bằng AI...'
+      );
+
+      const firstParsed = await uploadForAiParse(
+        firstPage.blob,
+        `${pdfFile.name}-page-${firstPage.pageNumber}.jpg`,
+        effectiveMonday
+      );
+
+      if (renderedPages.length === 1) {
+        return {
+          ...firstParsed,
+          parseMs: Math.round(performance.now() - startedAtMs),
+        };
+      }
+
+      const restPages = renderedPages.slice(1);
+      const hint = {
+        schoolName: firstParsed.school?.name || '',
+        effectiveMondayDate: firstParsed.effectiveMondayDate || effectiveMonday,
+        columnLayoutSummary: firstParsed.columnLayoutSummary || '',
+        lastSubject:
+          firstParsed.lastSubject ||
+          firstParsed.slots[firstParsed.slots.length - 1]?.subject ||
+          '',
+        lastTeacherName:
+          firstParsed.lastTeacherName ||
+          firstParsed.slots[firstParsed.slots.length - 1]?.teacherName ||
+          '',
+        totalPages: totalPagesToAi,
+      };
+
+      let completedRest = 0;
+      setProgressMsg(`Đang đọc song song ${restPages.length} trang còn lại...`);
+      const restResults = await runWithConcurrency(restPages, 3, async (pg) => {
+        const parsedPg = await uploadForAiParse(
+          pg.blob,
+          `${pdfFile.name}-page-${pg.pageNumber}.jpg`,
+          effectiveMonday,
+          { ...hint, pageNumber: pg.pageNumber }
+        );
+        completedRest += 1;
+        setProgressMsg(
+          `Đang đọc song song trang còn lại (${completedRest}/${restPages.length})...`
+        );
+        return parsedPg;
+      });
+
+      return mergeParsedTimetableResults([firstParsed, ...restResults], effectiveMonday, startedAtMs);
+    } catch (renderErr) {
+      if (options?.baseLocalResult) {
+        throw renderErr;
+      }
+      // Graceful fallback to direct PDF upload if canvas rendering fails
+      setProgressMsg('Đang gửi trực tiếp file PDF lên AI...');
+      return await uploadForAiParse(pdfFile, pdfFile.name, effectiveMonday);
+    }
   };
 
   const runParseFile = async (selectedFile: File, overrideMonday?: string) => {
@@ -271,6 +615,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     setFile(selectedFile);
     setFileKind(kind);
     setError('');
+    setProgressMsg('');
     const effectiveMonday = overrideMonday || weekStartDate;
 
     // 1. Word (.docx) & Excel (.xlsx/.xls/.csv): instant local browser parsing
@@ -294,30 +639,44 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
       return;
     }
 
-    // 2. PDF: instant local browser parsing first
+    // 2. PDF: instant local browser parsing first (plus hybrid scanned-page handling)
+    let hybridScannedPages: number[] | undefined;
+    let hybridLocalResult: ParsedPdfResult | undefined;
+
     if (kind === 'pdf') {
       try {
         const localOutcome = await parseTimetablePdfLocally(selectedFile, effectiveMonday);
         if (!localOutcome.needsAiFallback && localOutcome.parsed) {
-          applyParsedPreview(localOutcome.parsed, 'local_pdf');
-          return;
+          if (localOutcome.scannedPageNumbers && localOutcome.scannedPageNumbers.length > 0) {
+            hybridScannedPages = localOutcome.scannedPageNumbers;
+            hybridLocalResult = localOutcome.parsed;
+          } else {
+            applyParsedPreview(localOutcome.parsed, 'local_pdf');
+            return;
+          }
         }
       } catch {
         // Fall back to server AI parser if local parsing fails unexpectedly
       }
     }
 
-    // 3. Images & Scanned PDFs: server-side AI vision extraction (extracts ALL subjects & ALL weeks)
+    // 3. Images & Scanned/Hybrid PDFs: page-split parallel AI vision extraction
     setParsing(true);
     try {
-      const formData = new FormData();
-      formData.append('file', selectedFile);
-      formData.append('weekStartDate', effectiveMonday);
-      const res = await apiFetch<{ parsed: ParsedPdfResult }>('/api/pdf/parse-timetable', {
-        method: 'POST',
-        body: formData,
-      });
-      applyParsedPreview(res.parsed, kind === 'image' ? 'ai_image' : 'ai_pdf');
+      if (kind === 'image') {
+        setProgressMsg(`Đang nhận diện thời khóa biểu từ hình ảnh ${selectedFile.name}...`);
+        const parsedImg = await uploadForAiParse(selectedFile, selectedFile.name, effectiveMonday);
+        applyParsedPreview(parsedImg, 'ai_image');
+      } else if (hybridLocalResult && hybridScannedPages && hybridScannedPages.length > 0) {
+        const merged = await runPdfWithPageImages(selectedFile, effectiveMonday, {
+          onlyPages: hybridScannedPages,
+          baseLocalResult: hybridLocalResult,
+        });
+        applyParsedPreview(merged, 'ai_pdf');
+      } else {
+        const parsedPdf = await runPdfWithPageImages(selectedFile, effectiveMonday);
+        applyParsedPreview(parsedPdf, 'ai_pdf');
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -328,6 +687,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
       );
     } finally {
       setParsing(false);
+      setProgressMsg('');
     }
   };
 
@@ -391,25 +751,100 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     if (!file || parsing) return;
     setError('');
     setParsed(null);
+    setProgressMsg('');
     setParsing(true);
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('weekStartDate', weekStartDate);
-      const res = await apiFetch<{ parsed: ParsedPdfResult }>('/api/pdf/parse-timetable', {
-        method: 'POST',
-        body: formData,
-      });
-      applyParsedPreview(res.parsed, fileKind === 'image' ? 'ai_image' : 'ai_pdf');
+      if (fileKind === 'pdf') {
+        const result = await runPdfWithPageImages(file, weekStartDate);
+        applyParsedPreview(result, 'ai_pdf');
+      } else {
+        setProgressMsg(`Đang quét sâu bằng AI cho ${file.name}...`);
+        const result = await uploadForAiParse(file, file.name, weekStartDate);
+        applyParsedPreview(result, fileKind === 'image' ? 'ai_image' : 'ai_pdf');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể phân tích bằng AI.');
     } finally {
       setParsing(false);
+      setProgressMsg('');
     }
+  };
+
+  const rebuildParsedAfterSlotFilter = (
+    baseParsed: ParsedPdfResult,
+    nextSlots: ParsedPdfResult['slots']
+  ): ParsedPdfResult => {
+    const usedClassKeys = new Set(
+      nextSlots.map((s) => s.className.trim().toLowerCase()).filter(Boolean)
+    );
+    const nextClasses = baseParsed.classes.filter((c) =>
+      usedClassKeys.has(c.name.trim().toLowerCase())
+    );
+    const nextDetected = Array.from(
+      new Set(nextSlots.map((s) => (s.subject || '').trim()).filter(Boolean))
+    );
+    return {
+      ...baseParsed,
+      slots: nextSlots,
+      classes: nextClasses,
+      detectedSubjects: nextDetected,
+    };
+  };
+
+  const handleToggleSubject = (subjectName: string) => {
+    const key = normalizeSubjectKey(subjectName);
+    setSelectedSubjects((prev) => {
+      const exists = prev.some((s) => normalizeSubjectKey(s) === key);
+      if (exists) {
+        return prev.filter((s) => normalizeSubjectKey(s) !== key);
+      }
+      return [...prev, subjectName];
+    });
+    setCurrentPageIdx(0);
+  };
+
+  const handleSelectOnlySubject = (subjectName: string) => {
+    setSelectedSubjects([subjectName]);
+    setCurrentPageIdx(0);
+  };
+
+  const handleSelectAllSubjects = () => {
+    setSelectedSubjects(subjectInfos.map((s) => s.name));
+    setCurrentPageIdx(0);
+  };
+
+  const handleClearAllSubjects = () => {
+    setSelectedSubjects([]);
+    setCurrentPageIdx(0);
+  };
+
+  const handleDeleteSubject = (subjectName: string) => {
+    if (!parsed) return;
+    const targetKey = normalizeSubjectKey(subjectName);
+    const remainingSlots = parsed.slots.filter(
+      (s) => normalizeSubjectKey((s.subject || '').trim() || 'Chưa rõ môn') !== targetKey
+    );
+    setParsed(rebuildParsedAfterSlotFilter(parsed, remainingSlots));
+    setSelectedSubjects((prev) => prev.filter((s) => normalizeSubjectKey(s) !== targetKey));
+    setCurrentPageIdx(0);
+  };
+
+  const handleDeleteUnselectedSubjects = () => {
+    if (!parsed) return;
+    const keptSlots = parsed.slots.filter((s) =>
+      selectedSubjectKeySet.has(normalizeSubjectKey((s.subject || '').trim() || 'Chưa rõ môn'))
+    );
+    setParsed(rebuildParsedAfterSlotFilter(parsed, keptSlots));
+    setCurrentPageIdx(0);
   };
 
   const handleCommit = async () => {
     if (!parsed) return;
+    const slotsToCommit = activeSlotEntries.map((e) => e.slot);
+    if (slotsToCommit.length === 0) {
+      setError('Vui lòng chọn ít nhất 1 môn học để lưu vào thời khóa biểu.');
+      return;
+    }
     setError('');
     setCommitting(true);
     try {
@@ -417,8 +852,8 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
         method: 'POST',
         body: JSON.stringify({
           school: parsed.school,
-          classes: parsed.classes,
-          slots: parsed.slots,
+          classes: activeClasses,
+          slots: slotsToCommit,
           targetSchoolId: targetSchoolId ? Number(targetSchoolId) : null,
           defaultTeacherId: defaultTeacherId ? Number(defaultTeacherId) : null,
           defaultAssistantId: defaultAssistantId ? Number(defaultAssistantId) : null,
@@ -426,6 +861,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
       });
       const firstWeekMonday = uniqueWeeks[0] || weekStartDate;
       setParsed(null);
+      setSelectedSubjects([]);
       setFile(null);
       if (imagePreviewUrl) {
         URL.revokeObjectURL(imagePreviewUrl);
@@ -454,6 +890,13 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     if (!parsed) return;
     const nextSlots = [...parsed.slots];
     nextSlots[idx] = { ...nextSlots[idx], [key]: val };
+    if (key === 'subject') {
+      const subjDisplay = String(val || '').trim() || 'Chưa rõ môn';
+      const subjKey = normalizeSubjectKey(subjDisplay);
+      if (!selectedSubjectKeySet.has(subjKey)) {
+        setSelectedSubjects((prev) => [...prev, subjDisplay]);
+      }
+    }
     setParsed({ ...parsed, slots: nextSlots });
   };
 
@@ -693,15 +1136,16 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     )}
                     <Loader2 className="mb-2 h-9 w-9 animate-spin text-teal-600" />
                     <span className="text-sm font-semibold text-slate-900">
-                      {fileKind === 'image'
-                        ? `Đang trích xuất đầy đủ các môn từ hình ảnh ${file?.name}... `
-                        : `PDF dạng ảnh scan — đang nhận diện toàn bộ các môn trong ${file?.name}... `}
+                      {progressMsg ||
+                        (fileKind === 'image'
+                          ? `Đang trích xuất đầy đủ các môn từ hình ảnh ${file?.name}...`
+                          : `PDF dạng ảnh scan — đang nhận diện toàn bộ các môn trong ${file?.name}...`)}{' '}
                       <span className="font-mono-num text-teal-700">
                         ({(elapsedMs / 1000).toFixed(1)}s)
                       </span>
                     </span>
                     <span className="mt-1 text-xs text-slate-500">
-                      Đang đọc đủ 100% tất cả các môn theo tuần (Thứ 2–Thứ 7, Sáng (S) &amp; Chiều (C) Tiết 1–5)
+                      Tự động tách trang &amp; đọc song song lưới cố định Sáng (S) / Chiều (C) Tiết 1–5 để giữ đủ 100% các môn
                     </span>
                   </>
                 ) : (
@@ -764,8 +1208,8 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     <span>
                       {parseSourceLabel}
                       {' · '}
-                      {uniqueWeeks.length} tuần · {uniqueSubjects.length} môn · {parsed.classes.length} lớp ·{' '}
-                      {parsed.slots.length} tiết
+                      {uniqueWeeks.length} tuần · {uniqueSubjects.length}/{subjectInfos.length} môn ·{' '}
+                      {activeClasses.length} lớp · {activeSlotEntries.length} tiết
                     </span>
                   </div>
                   <span className="text-xs font-medium text-teal-800">
@@ -884,16 +1328,33 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   </div>
                 </div>
 
-                <div className="text-xs text-slate-700">
-                  Các môn đã đọc được:{' '}
-                  <span className="font-semibold text-teal-900">
-                    {uniqueSubjects.join(' · ') || 'Không có'}
-                  </span>
-                  <span className="mx-2 text-slate-300">|</span>
-                  Lớp:{' '}
-                  <span className="font-semibold text-slate-900">
-                    {parsed.classes.map((c) => c.name).join(' · ') || 'Không có'}
-                  </span>
+                <div className="flex flex-col gap-2 border-t border-teal-200/70 pt-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-slate-700">Lọc &amp; chọn môn học:</span>
+                    <SubjectFilterDropdown
+                      subjects={subjectInfos}
+                      selectedSubjects={selectedSubjects}
+                      focusedSubject={activePage?.subject}
+                      onToggleSubject={handleToggleSubject}
+                      onSelectOnly={handleSelectOnlySubject}
+                      onSelectAll={handleSelectAllSubjects}
+                      onClearAll={handleClearAllSubjects}
+                      onDeleteSubject={handleDeleteSubject}
+                      onDeleteUnselected={handleDeleteUnselectedSubjects}
+                    />
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    <span className="font-medium text-slate-700">Lớp ({activeClasses.length}):</span>{' '}
+                    <span className="font-semibold text-slate-900">
+                      {activeClasses.length === 0
+                        ? 'Không có'
+                        : activeClasses
+                            .slice(0, 10)
+                            .map((c) => c.name)
+                            .join(' · ') +
+                          (activeClasses.length > 10 ? ` (+${activeClasses.length - 10} lớp)` : '')}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -922,7 +1383,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        Xem tất cả ({parsed.slots.length} tiết)
+                        Xem tất cả ({activeSlotEntries.length} tiết)
                       </button>
                     </div>
 
@@ -954,9 +1415,22 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {paginationMode === 'paged' && weekSubjectPages.length > 0 && (
                       <div className="flex items-center gap-1.5">
+                        {weekSubjectPages.length > 1 && (
+                          <SearchableSelect
+                            value={String(safePageIdx)}
+                            onChange={(val) => setCurrentPageIdx(Number(val) || 0)}
+                            searchPlaceholder="Tìm nhanh trang môn / tuần..."
+                            menuMinWidth={240}
+                            options={weekSubjectPages.map((pg, idx) => ({
+                              value: String(idx),
+                              label: `${idx + 1}. ${pg.subject}${uniqueWeeks.length > 1 ? ` · T${formatDdMm(pg.weekMonday)}` : ''} (${pg.slotIndices.length} tiết)`,
+                            }))}
+                            className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:border-teal-500 max-w-[220px]"
+                          />
+                        )}
                         <button
                           type="button"
                           disabled={safePageIdx <= 0}
@@ -986,14 +1460,23 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     <button
                       type="button"
                       onClick={() => {
-                        const targetSubj = activePage?.subject || uniqueSubjects[0] || 'IC3';
+                        const targetSubj =
+                          activePage?.subject ||
+                          selectedSubjects[0] ||
+                          uniqueSubjects[0] ||
+                          subjectInfos[0]?.name ||
+                          'IC3';
                         const targetMon = activePage?.weekMonday || weekStartDate;
+                        const targetKey = normalizeSubjectKey(targetSubj);
+                        if (!selectedSubjectKeySet.has(targetKey)) {
+                          setSelectedSubjects((prev) => [...prev, targetSubj]);
+                        }
                         setParsed({
                           ...parsed,
                           slots: [
                             ...parsed.slots,
                             {
-                              className: parsed.classes[0]?.name || '1A1',
+                              className: activeClasses[0]?.name || parsed.classes[0]?.name || '1A1',
                               dayOfWeek: 1,
                               slotDate: targetMon,
                               periodName: `Sáng - Tiết 1`,
@@ -1015,45 +1498,27 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   </div>
                 </div>
 
-                {paginationMode === 'paged' && weekSubjectPages.length > 0 && (
-                  <>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {weekSubjectPages.map((pg, idx) => (
-                        <button
-                          key={pg.key}
-                          type="button"
-                          onClick={() => setCurrentPageIdx(idx)}
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            idx === safePageIdx
-                              ? 'border-teal-700 bg-teal-700 text-white shadow-xs'
-                              : 'border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:bg-teal-50/40'
-                          }`}
-                        >
-                          {idx + 1}. {pg.subject}
-                          {uniqueWeeks.length > 1 ? ` · T${formatDdMm(pg.weekMonday)}` : ''} (
-                          {pg.slotIndices.length})
-                        </button>
-                      ))}
-                    </div>
-                    {activePage && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-teal-200/80 bg-white px-3 py-1.5 text-xs">
-                        <span className="font-semibold text-teal-900">
-                          Trang {safePageIdx + 1}: Môn {activePage.subject}
-                        </span>
-                        <span className="text-slate-600">
-                          Tuần <strong className="font-mono-num">{formatDdMmYyyy(activePage.weekMonday)}</strong> –{' '}
-                          <strong className="font-mono-num">
-                            {formatDdMmYyyy(addDaysIso(activePage.weekMonday, 6))}
-                          </strong>{' '}
-                          · {activePage.slotIndices.length} tiết
-                        </span>
-                      </div>
-                    )}
-                  </>
+                {paginationMode === 'paged' && activePage && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-teal-200/80 bg-white px-3 py-1.5 text-xs">
+                    <span className="font-semibold text-teal-900">
+                      Trang {safePageIdx + 1}: Môn {activePage.subject}
+                    </span>
+                    <span className="text-slate-600">
+                      Tuần <strong className="font-mono-num">{formatDdMmYyyy(activePage.weekMonday)}</strong> –{' '}
+                      <strong className="font-mono-num">
+                        {formatDdMmYyyy(addDaysIso(activePage.weekMonday, 6))}
+                      </strong>{' '}
+                      · {activePage.slotIndices.length} tiết
+                    </span>
+                  </div>
                 )}
               </div>
 
-              {previewLayout === 'grid' ? (
+              {activeSlotEntries.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-6 py-10 text-center text-sm text-slate-500">
+                  Chưa có môn học nào được chọn. Hãy mở ô <strong>Môn học</strong> ở trên để tìm kiếm và tích chọn môn cần lưu vào thời khóa biểu.
+                </div>
+              ) : previewLayout === 'grid' ? (
                 renderPaginatedGrid()
               ) : (
                 <div className="max-h-[340px] overflow-auto rounded-lg border border-slate-200">
@@ -1189,11 +1654,13 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   <button
                     type="button"
                     onClick={handleCommit}
-                    disabled={committing || parsed.slots.length === 0}
+                    disabled={committing || activeSlotEntries.length === 0}
                     className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-5 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
                   >
                     {committing && <Loader2 className="h-4 w-4 animate-spin" />}
-                    Xác nhận &amp; Lưu toàn bộ ({parsed.slots.length} tiết)
+                    {uniqueSubjects.length < subjectInfos.length
+                      ? `Xác nhận & Lưu môn đã chọn (${activeSlotEntries.length} tiết)`
+                      : `Xác nhận & Lưu toàn bộ (${activeSlotEntries.length} tiết)`}
                   </button>
                 </div>
               </div>

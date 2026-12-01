@@ -652,6 +652,7 @@ export interface LocalPdfParseOutcome {
   parsed: ParsedPdfResult | null;
   needsAiFallback: boolean;
   reason?: string;
+  scannedPageNumbers?: number[];
 }
 
 export async function parseTimetablePdfLocally(
@@ -687,6 +688,7 @@ export async function parseTimetablePdfLocally(
   let activeClassicSubject = '';
 
   const allSlots: ParsedPdfResult['slots'] = [];
+  const scannedPageNumbers: number[] = [];
   let carriedMatrixLayout: CarriedPdfMatrixLayout | null = null;
   let carriedMatrixBlock: { subject: string; teacherName: string } | undefined;
 
@@ -710,6 +712,9 @@ export async function parseTimetablePdfLocally(
     }
 
     totalTextItems += rawBoxes.length;
+    if (rawBoxes.length < 5) {
+      scannedPageNumbers.push(pageNum);
+    }
     if (rawBoxes.length === 0) continue;
 
     const { hLines, vLines } = extractTableLines(
@@ -1057,6 +1062,7 @@ export async function parseTimetablePdfLocally(
       parsed: null,
       needsAiFallback: true,
       reason: totalTextItems < 5 ? 'scanned_pdf' : 'unstructured_layout',
+      scannedPageNumbers: scannedPageNumbers.length > 0 ? scannedPageNumbers : undefined,
     };
   }
 
@@ -1069,5 +1075,77 @@ export async function parseTimetablePdfLocally(
   return {
     parsed: finalized,
     needsAiFallback: false,
+    scannedPageNumbers: scannedPageNumbers.length > 0 ? scannedPageNumbers : undefined,
   };
+}
+
+export async function renderPdfPagesToImages(
+  file: File,
+  pageNumbers?: number[]
+): Promise<Array<{ pageNumber: number; blob: Blob }>> {
+  ensureWorkerConfigured();
+  const arrayBuffer = await file.arrayBuffer();
+  let doc;
+  try {
+    doc = await pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer),
+      worker: prewarmedWorker ?? undefined,
+      verbosity: 0,
+    }).promise;
+  } catch {
+    prewarmedWorker = null;
+    const retryBuf = await file.arrayBuffer();
+    doc = await pdfjsLib.getDocument({
+      data: new Uint8Array(retryBuf),
+      verbosity: 0,
+    }).promise;
+  }
+
+  try {
+    const pagesToRender =
+      pageNumbers && pageNumbers.length > 0
+        ? pageNumbers.filter((p) => p >= 1 && p <= doc.numPages)
+        : Array.from({ length: doc.numPages }, (_, i) => i + 1);
+
+    const rendered: Array<{ pageNumber: number; blob: Blob }> = [];
+
+    for (const pageNum of pagesToRender) {
+      const page = await doc.getPage(pageNum);
+      try {
+        const baseVp = page.getViewport({ scale: 1 });
+        const maxSide = Math.max(baseVp.width, baseVp.height, 1);
+        const targetScale = Math.min(2.6, Math.max(1.6, 2000 / maxSide));
+        const viewport = page.getViewport({ scale: targetScale });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Không thể khởi tạo canvas để tách trang PDF.');
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error(`Không thể xuất ảnh trang ${pageNum}.`))),
+            'image/jpeg',
+            0.88
+          );
+        });
+
+        rendered.push({ pageNumber: pageNum, blob });
+      } finally {
+        page.cleanup();
+      }
+    }
+
+    return rendered;
+  } finally {
+    await doc.cleanup();
+  }
 }

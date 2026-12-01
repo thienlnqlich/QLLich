@@ -218,4 +218,7 @@ export interface ParsedPdfResult {
   parseMs?: number;
   detectedSubjects?: string[];
   skippedSubjects?: string[];
+  columnLayoutSummary?: string;
+  lastSubject?: string;
+  lastTeacherName?: string;
 }

@@ -1858,7 +1858,14 @@ app.use('/api', async (_req, _res, next) => {
         }
 
         const weekStartDate = String(req.body?.weekStartDate || getVietnamDateString(0));
-        const parsed = await parseTimetableFromDocument(req.file.buffer, resolvedMime, weekStartDate);
+        const contextHint =
+          typeof req.body?.contextHint === 'string' ? req.body.contextHint : undefined;
+        const parsed = await parseTimetableFromDocument(
+          req.file.buffer,
+          resolvedMime,
+          weekStartDate,
+          contextHint
+        );
         res.json({ parsed });
       } catch (err) {
         console.error('Timetable document parse error:', err);
