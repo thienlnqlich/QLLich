@@ -25,6 +25,8 @@ export interface ParsedTimetableResult {
   }>;
   effectiveMondayDate?: string;
   parseMs?: number;
+  detectedSubjects?: string[];
+  skippedSubjects?: string[];
 }
 
 const MORNING_PERIOD_TIMES: Record<number, { start: string; end: string }> = {
@@ -93,6 +95,33 @@ function inferGradeLevel(className: string): string {
     return `Khối ${num}`;
   }
   return '';
+}
+
+function normalizeViSearch(input: string): string {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isTargetTimetableSubject(subject: string): boolean {
+  const norm = normalizeViSearch(subject)
+    .replace(/[-–—_/.,:;()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+
+  if (/\bic3\b/i.test(norm) || norm.includes('ic3')) return true;
+  if (norm.includes('tin hoc quoc te')) return true;
+  if (/\btin\s*(?:hoc\s*)?qt\b/i.test(norm) || /\btinqt\b/i.test(norm)) return true;
+  if (/\bthqt\b/i.test(norm)) return true;
+  if (/\btabn\b/i.test(norm)) return true;
+  if (norm.includes('tieng anh ban ngu')) return true;
+  return false;
 }
 
 function normalizeSlotTuple(rawClassAndSubj: { className?: string; subject?: string }): {
@@ -193,16 +222,16 @@ export async function parseTimetableFromDocument(
 
   const systemInstruction = `Bạn là hệ thống trích xuất thời khóa biểu trường học Việt Nam (từ PDF hoặc ảnh chụp/ảnh màn hình) chính xác tuyệt đối và KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ MÔN HỌC NÀO.
 Quy tắc đọc bảng bắt buộc:
-1. PHẢI TRÍCH XUẤT TOÀN BỘ 100% CÁC MÔN HỌC, TẤT CẢ CÁC KHỐI DÒNG, TẤT CẢ CÁC TRANG VÀ TẤT CẢ CÁC TUẦN có trong file/ảnh. Tuyệt đối KHÔNG cắt bớt, không tóm tắt, không dừng giữa chừng.
+1. PHẢI TRÍCH XUẤT TOÀN BỘ 100% CÁC MÔN HỌC (kể cả IC3, Tin học quốc tế, Tin QT, THQT, TABN, Tiếng Anh Bản Ngữ, Mĩ thuật, Toán - Khoa, KNS, STEM, GDTC, TH-CN...), TẤT CẢ CÁC KHỐI DÒNG, TẤT CẢ CÁC TRANG VÀ TẤT CẢ CÁC TUẦN có trong file/ảnh. Liệt kê tất cả vào detectedSubjects và xuất đầy đủ mọi tiết vào slots. Tuyệt đối KHÔNG cắt bớt, không bỏ qua môn nào, không dừng giữa chừng.
 2. Có 2 dạng bảng phổ biến:
-   - Dạng 1 (1 môn/1 GV): Bảng chia "Buổi sáng" (session="morning") và "Buổi chiều" (session="afternoon"), mỗi cột là Thứ 2..Thứ 7, mỗi hàng là Tiết 1..5.
-   - Dạng 2 (Nhiều môn trong 1 tuần): Cột đầu là GV / Bộ môn (vd "THẦY HÒA (Mĩ thuật)", "Toán - Khoa", "KNS", "IC3", "TABN", "STEM", "THẦY VÂN (GDTC)", "THẦY NỞ (GDTC)", "CÔ THỦY (TH-CN)"), cột 2 là TIẾT (1..4/5), các cột ngày (THỨ HAI..THỨ SÁU/THỨ BẢY) chia 2 cột con SÁNG (session="morning") và CHIỀU (session="afternoon"). Trang sau hoặc phần dưới có thể nối tiếp các khối GV/Môn khác mà không lặp lại tiêu đề Thứ — PHẢI đọc tiếp toàn bộ.
-3. Căn theo đường kẻ cột để xác định chính xác dayOfWeek: THỨ HAI/2=1, THỨ BA/3=2, THỨ TƯ/4=3, THỨ NĂM/5=4, THỨ SÁU/6=5, THỨ BẢY/7=6, CHỦ NHẬT=7. Không bỏ qua cột trống khiến lệch thứ.
-4. Căn theo cột TIẾT để xác định periodNumber (1..6), kể cả khi ô trống ở phía trên.
-5. Nếu ô là "6/9 - IC3" tách thành className="6/9", subject="IC3". Nếu ô ở dạng 2 ghi "1.9", "3.8+3.7", "4.9+4.8/(5.8)", "4.8+4.7 (12)/4.9+4.7" thì lấy subject của khối dòng đó; nếu trong ô có mã môn hậu tố (vd "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN") thì tách className="4.9", subject="TH" (hoặc giữ nguyên tên môn hậu tố). Bỏ qua ô trống hoặc chữ "HỌP" / "CHÀO CỜ".
-6. Nếu tài liệu có nhiều tuần hoặc ghi ngày hiệu lực cho từng bảng/tuần (vd "từ tuần 14 – 30/11/2026", "Tuần 15 – 07/12/2026"), chuyển thành YYYY-MM-DD cho weekMondayDate ở từng slot (và effectiveMondayDate chung là thứ 2 của tuần đầu tiên); nếu không ghi ngày thì dùng "${weekStartDate}".
+   - Dạng 1 (TKB theo buổi): Chia "Buổi sáng" / "Sáng (S)" (session="morning", Tiết 1..5) và "Buổi chiều" / "Chiều (C)" (session="afternoon", Tiết 1..5), các cột là Thứ 2 (Thứ hai) .. Thứ 7 (Thứ bảy).
+   - Dạng 2 (Bảng tổng hợp nhiều môn trong tuần): Cột đầu là GV / Bộ môn (vd "THẦY HÒA (Mĩ thuật)", "Toán - Khoa", "KNS", "IC3", "TABN", "STEM", "THẦY VÂN (GDTC)", "THẦY NỞ (GDTC)", "CÔ THỦY (TH-CN)"), cột 2 là TIẾT (1..5), các cột ngày (THỨ HAI..THỨ SÁU/THỨ BẢY) chia 2 cột con SÁNG / S (session="morning") và CHIỀU / C (session="afternoon"). Trang sau hoặc phần dưới có thể nối tiếp các khối GV/Môn khác mà không lặp lại tiêu đề Thứ — PHẢI đọc tiếp toàn bộ.
+3. Căn theo đường kẻ cột để xác định chính xác dayOfWeek: THỨ HAI / THỨ 2 / T2 = 1, THỨ BA / THỨ 3 / T3 = 2, THỨ TƯ / THỨ 4 / T4 = 3, THỨ NĂM / THỨ 5 / T5 = 4, THỨ SÁU / THỨ 6 / T6 = 5, THỨ BẢY / THỨ 7 / T7 = 6, CHỦ NHẬT / CN = 7. Tuyệt đối KHÔNG bỏ qua cột trống khiến lệch thứ.
+4. Căn theo cột/hàng TIẾT để xác định periodNumber (1..5, hoặc 6 nếu có) cho cả Sáng (S) và Chiều (C), kể cả khi ô trống ở phía trên.
+5. Nếu ô là "6/9 - IC3" tách thành className="6/9", subject="IC3". Nếu ô ở dạng 2 ghi "1.9", "3.8+3.7", "4.9+4.8/(5.8)", "5.7 (5.8)", "1.10+1.11/2.9" thì giữ nguyên tên lớp ghép đó vào className và lấy subject của khối dòng đó; nếu trong ô có mã môn hậu tố (vd "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN") thì tách className="4.9", subject="TH" (hoặc giữ nguyên tên môn hậu tố). Bỏ qua ô trống, ô tô đen hoặc chữ "HỌP" / "CHÀO CỜ".
+6. ĐỌC THEO TUẦN: Nếu tài liệu có nhiều tuần hoặc ghi ngày hiệu lực cho từng bảng/tuần (vd "từ tuần 14 – 30/11/2026", "Tuần 15 – 07/12/2026", hoặc ngày ở tiêu đề cột Thứ), chuyển thành YYYY-MM-DD (ngày Thứ 2 của tuần đó) cho weekMondayDate ở từng slot (và effectiveMondayDate chung là Thứ 2 của tuần đầu tiên); nếu không ghi ngày thì dùng "${weekStartDate}".
 7. Chỉ điền startTime/endTime (HH:MM) nếu trong tài liệu ghi rõ giờ; nếu không ghi thì bỏ trống "".
-8. Tách tên thầy/cô trong khối GV (vd "THẦY HÒA (Mĩ thuật)" -> teacherName="Thầy Hòa", subject="Mĩ thuật"; "CÔ THỦY (TH-CN)" -> teacherName="Cô Thủy", subject="TH-CN"); nếu khối chỉ ghi tên môn ("IC3", "KNS", "TABN", "STEM", "Toán - Khoa") thì giữ đúng subject đó và để teacherName="".`;
+8. Tách tên thầy/cô trong khối GV (vd "THẦY HÒA (Mĩ thuật)" -> teacherName="Thầy Hòa", subject="Mĩ thuật"; "CÔ THỦY (TH-CN)" -> teacherName="Cô Thủy", subject="TH-CN"); nếu khối chỉ ghi tên môn ("IC3", "KNS", "TABN", "STEM", "Toán - Khoa", "Tin học quốc tế", "Tin QT", "THQT", "Tiếng Anh Bản Ngữ") thì giữ đúng subject đó và để teacherName="".`;
 
   const responseSchema = {
     type: Type.OBJECT,
@@ -248,8 +277,8 @@ Quy tắc đọc bảng bắt buộc:
       },
       {
         text: isImage
-          ? 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trong ảnh vào detectedSubjects (không sót môn nào). Bước 2: Đọc toàn bộ từ trên xuống dưới, trái sang phải để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN vào slots.'
-          : 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trên mọi trang PDF vào detectedSubjects (không sót môn nào). Bước 2: Đọc toàn bộ từng trang từ trên xuống dưới để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN và MỌI TUẦN vào slots.',
+          ? 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trong ảnh vào detectedSubjects (không sót môn nào). Bước 2: Đọc từ trên xuống dưới, trái sang phải theo tuần (Thứ 2..Thứ 7, Sáng (S) Tiết 1..5, Chiều (C) Tiết 1..5) để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN vào slots.'
+          : 'Bước 1: Liệt kê TẤT CẢ các môn học xuất hiện trên mọi trang PDF vào detectedSubjects (không sót môn nào). Bước 2: Đọc toàn bộ từng trang từ trên xuống dưới theo tuần (Thứ 2..Thứ 7, Sáng (S) Tiết 1..5, Chiều (C) Tiết 1..5) để trích xuất ĐẦY ĐỦ 100% các tiết học của MỌI MÔN và MỌI TUẦN vào slots.',
       },
     ],
   };
@@ -305,6 +334,7 @@ Quy tắc đọc bảng bắt buộc:
     schoolAddress?: string;
     schoolPhone?: string;
     effectiveMondayDate?: string;
+    detectedSubjects?: string[];
     slots?: Array<{
       className?: string;
       dayOfWeek?: number;
@@ -326,6 +356,10 @@ Quy tắc đọc bảng bắt buộc:
     ? getMondayOfWeekIso(String(parsed.effectiveMondayDate).trim())
     : fallbackMonday;
 
+  const detectedSet = new Set<string>(
+    (parsed.detectedSubjects ?? []).map((s) => String(s || '').trim()).filter(Boolean)
+  );
+
   const seenSlotKeys = new Set<string>();
   const normalizedSlots: ParsedTimetableResult['slots'] = [];
 
@@ -333,12 +367,19 @@ Quy tắc đọc bảng bắt buộc:
     const s = parsed.slots![idx];
     const dow = Math.min(7, Math.max(1, Math.round(Number(s.dayOfWeek || 1))));
     const sessStr = String(s.session || '').trim().toLowerCase();
-    const isAfternoon = sessStr === 'afternoon' || sessStr === 'chiều' || sessStr === 'pm' || sessStr === 'a';
+    const isAfternoon =
+      sessStr === 'afternoon' ||
+      sessStr === 'chiều' ||
+      sessStr === 'chieu' ||
+      sessStr === 'pm' ||
+      sessStr === 'c' ||
+      sessStr === 'a';
     const periodNum = Math.min(6, Math.max(1, Math.round(Number(s.periodNumber || 1))));
     const defaults = isAfternoon ? AFTERNOON_PERIOD_TIMES[periodNum] : MORNING_PERIOD_TIMES[periodNum];
 
     const { className, subject } = normalizeSlotTuple(s);
     if (!className) continue;
+    detectedSet.add(subject);
 
     const rawSlotMonday = String(s.weekMondayDate || '').trim();
     const slotMonday = /^\d{4}-\d{2}-\d{2}$/.test(rawSlotMonday)
@@ -366,6 +407,9 @@ Quy tắc đọc bảng bắt buộc:
       room: String(s.room || '').trim(),
     });
   }
+
+  const detectedSubjects = Array.from(detectedSet);
+  const skippedSubjects: string[] = [];
 
   // Sort chronologically by slotDate -> dayOfWeek -> startTime -> subject -> className
   normalizedSlots.sort((a, b) => {
@@ -406,6 +450,8 @@ Quy tắc đọc bảng bắt buộc:
     slots: normalizedSlots,
     effectiveMondayDate,
     parseMs: Date.now() - startedAt,
+    detectedSubjects,
+    skippedSubjects,
   };
 }
 

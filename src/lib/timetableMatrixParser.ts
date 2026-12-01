@@ -28,6 +28,54 @@ export function normalizeViSearch(input: string): string {
     .trim();
 }
 
+export const TARGET_TIMETABLE_SUBJECT_LABELS = [
+  'IC3',
+  'Tin học quốc tế',
+  'Tin QT',
+  'THQT',
+  'TABN',
+  'Tiếng Anh Bản Ngữ',
+] as const;
+
+export function isTargetTimetableSubject(subject: string): boolean {
+  const norm = normalizeViSearch(subject)
+    .replace(/[-–—_/.,:;()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return false;
+
+  if (/\bic3\b/i.test(norm) || norm.includes('ic3')) return true;
+  if (norm.includes('tin hoc quoc te')) return true;
+  if (/\btin\s*(?:hoc\s*)?qt\b/i.test(norm) || /\btinqt\b/i.test(norm)) return true;
+  if (/\bthqt\b/i.test(norm)) return true;
+  if (/\btabn\b/i.test(norm)) return true;
+  if (norm.includes('tieng anh ban ngu')) return true;
+  return false;
+}
+
+export function extractTargetSubjectKeyword(text: string): string {
+  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const norm = normalizeViSearch(raw)
+    .replace(/[-–—_/.,:;()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (/\bic3\b/i.test(norm) || norm.includes('ic3')) {
+    const m = raw.match(/\bIC3(?:\s*Spark)?\b/i);
+    return m ? m[0].trim() : 'IC3';
+  }
+  if (norm.includes('tin hoc quoc te')) return 'Tin học quốc tế';
+  if (/\btin\s*(?:hoc\s*)?qt\b/i.test(norm) || /\btinqt\b/i.test(norm)) {
+    const m = raw.match(/Tin\s*(?:học\s*)?QT/i);
+    return m ? m[0].replace(/\s+/g, ' ').trim() : 'Tin QT';
+  }
+  if (/\bthqt\b/i.test(norm)) return 'THQT';
+  if (/\btabn\b/i.test(norm)) return 'TABN';
+  if (norm.includes('tieng anh ban ngu')) return 'Tiếng Anh Bản Ngữ';
+  return '';
+}
+
 export function inferGradeLevel(className: string): string {
   const m = className.trim().match(/^(\d{1,2})\b|^(\d{1,2})[A-Za-zÀ-ỹ/_+. -]/);
   const num = m ? Number(m[1] || m[2]) : NaN;
@@ -40,20 +88,33 @@ export function inferGradeLevel(className: string): string {
 export function parseWeekdayHeader(text: string): number | null {
   const norm = normalizeViSearch(text);
   if (!norm) return null;
-  if (/^(thu\s*(2|hai)|t\s*2|mon(day)?)$/.test(norm)) return 1;
-  if (/^(thu\s*(3|ba)|t\s*3|tue(sday)?)$/.test(norm)) return 2;
-  if (/^(thu\s*(4|tu)|t\s*4|wed(nesday)?)$/.test(norm)) return 3;
-  if (/^(thu\s*(5|nam)|t\s*5|thu(rsday)?)$/.test(norm)) return 4;
-  if (/^(thu\s*(6|sau)|t\s*6|fri(day)?)$/.test(norm)) return 5;
-  if (/^(thu\s*(7|bay)|t\s*7|sat(urday)?)$/.test(norm)) return 6;
-  if (/^(chu\s*nhat|cn|sun(day)?)$/.test(norm)) return 7;
+  // Allow optional trailing date/parenthetical e.g. "Thu 2 (30/11)", "Thu Hai - 30/11/2026", "T2"
+  const head = norm
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, ' ')
+    .replace(/[-–|:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!head) return null;
+
+  if (/^(thu\s*(2|hai)|t\s*\.?\s*2|mon(day)?)$/.test(head)) return 1;
+  if (/^(thu\s*(3|ba)|t\s*\.?\s*3|tue(sday)?)$/.test(head)) return 2;
+  if (/^(thu\s*(4|tu)|t\s*\.?\s*4|wed(nesday)?)$/.test(head)) return 3;
+  if (/^(thu\s*(5|nam)|t\s*\.?\s*5|thu(rsday)?)$/.test(head)) return 4;
+  if (/^(thu\s*(6|sau)|t\s*\.?\s*6|fri(day)?)$/.test(head)) return 5;
+  if (/^(thu\s*(7|bay)|t\s*\.?\s*7|sat(urday)?)$/.test(head)) return 6;
+  if (/^(chu\s*nhat|cn|sun(day)?)$/.test(head)) return 7;
   return null;
 }
 
 export function parseSessionLabel(text: string): 'morning' | 'afternoon' | null {
-  const norm = normalizeViSearch(text);
-  if (/^(buoi\s*)?(sang|am|morning)$/.test(norm)) return 'morning';
-  if (/^(buoi\s*)?(chieu|pm|afternoon)$/.test(norm)) return 'afternoon';
+  const norm = normalizeViSearch(text)
+    .replace(/[().:_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return null;
+  if (/^(?:buoi\s*)?(?:sang(?:\s*s)?|s|am|morning)$/.test(norm)) return 'morning';
+  if (/^(?:buoi\s*)?(?:chieu(?:\s*c)?|c|pm|afternoon)$/.test(norm)) return 'afternoon';
   return null;
 }
 
@@ -116,6 +177,17 @@ export function parseSubjectTeacherBlockLabel(raw: string): {
     return {
       teacherName: toVietnameseTitleCase(subjectWithParenTeacher[2]),
       subject: subjectWithParenTeacher[1].trim(),
+    };
+  }
+
+  // Pattern 2b: "IC3 - Cô Lan" / "TABN - Mr. John"
+  const subjectDashTeacher = text.match(
+    /^(.+?)\s*[-–]\s*((?:thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss|gv|giáo viên)\s+.+)$/i
+  );
+  if (subjectDashTeacher) {
+    return {
+      teacherName: toVietnameseTitleCase(subjectDashTeacher[2]),
+      subject: subjectDashTeacher[1].trim(),
     };
   }
 
@@ -193,6 +265,8 @@ export function parseSingleGridCellContent(rawText: string): {
     room = (explicitRoomMatch[1] || explicitRoomMatch[2] || '').trim();
   }
 
+  text = text.replace(/^lớp\s+(?=\d)/i, '').trim();
+
   // Handle "6A1 (IC3)" or "1.9 (Mĩ thuật)" where parenthetical is subject rather than room
   const parenSubjectMatch = text.match(
     /^([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)(?:\s*[+/]\s*[0-9]{1,2}[A-Za-zÀ-ỹ0-9./]*)?)\s*\(([^)]+)\)\s*$/
@@ -227,7 +301,9 @@ export function parseSingleGridCellContent(rawText: string): {
     }
   }
 
-  const spaceMatch = text.match(/^([0-9]{1,2}[A-Za-zÀ-ỹ/._-]*[0-9A-Za-zÀ-ỹ]*)\s+(.+)$/);
+  const spaceMatch = text.match(
+    /^([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)?(?:\s*[+/]\s*[0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)?)*)\s+(.+)$/
+  );
   if (spaceMatch) {
     return {
       className: normalizeCombinedClassName(spaceMatch[1]),
@@ -275,10 +351,25 @@ export function parseMultiSubjectCellContent(
   }
 
   const timeExtracted = extractTimeRange(cleanedRaw);
-  const text = timeExtracted.cleanedText;
+  let text = timeExtracted.cleanedText.replace(/^lớp\s+(?=\d)/i, '').trim();
   if (!text || isNonTeachingCell(text)) return null;
 
   const fallbackSubject = blockSubject || 'English';
+
+  // Handle "4.9 (IC3)" / "4.9 (TABN)" where parenthetical explicitly names a target subject
+  const parenSubjectMatch = text.match(
+    /^([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)(?:\s*[+/]\s*[0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)?)*)\s*\(([^)]+)\)\s*$/
+  );
+  if (parenSubjectMatch && isTargetTimetableSubject(parenSubjectMatch[2])) {
+    return {
+      className: normalizeCombinedClassName(parenSubjectMatch[1]),
+      subject: parenSubjectMatch[2].trim(),
+      teacherName: blockTeacherName,
+      startTime: timeExtracted.startTime,
+      endTime: timeExtracted.endTime,
+      room: '',
+    };
+  }
 
   // Explicit "Class - Subject"
   const dashIdx = text.search(/\s+[-–|:]\s+/);
@@ -299,10 +390,10 @@ export function parseMultiSubjectCellContent(
     }
   }
 
-  // Class token(s) followed by trailing subject/tag code like "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN"
+  // Class token(s) followed by trailing subject/tag code like "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN", "4.9 IC3"
   // Avoid matching week-note parentheticals like "4.8 + 4.7 (12) / 4.9 + 4.7"
   const inlineTagMatch = text.match(
-    /^([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)(?:\s*[+/]\s*[0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*))*)\s+([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ\s-]{0,24})$/
+    /^([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*)(?:\s*[+/]\s*[0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*))*)\s+([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ0-9\s-]{0,30})$/
   );
   if (inlineTagMatch) {
     const clsPart = normalizeCombinedClassName(inlineTagMatch[1]);
@@ -339,6 +430,67 @@ export function parseMultiSubjectCellContent(
   };
 }
 
+function parseDateFromTextWithFallback(fullText: string, fallbackMonday: string, sectionHintName = ''): string {
+  const effectiveFallback = /^\d{4}-\d{2}-\d{2}$/.test(fallbackMonday)
+    ? getMondayOfWeek(fallbackMonday)
+    : fallbackMonday;
+  const fallbackYear = /^\d{4}/.test(effectiveFallback)
+    ? effectiveFallback.slice(0, 4)
+    : String(new Date().getFullYear());
+
+  const vnDateMatch = fullText.match(/ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i);
+  if (vnDateMatch) {
+    const dd = String(Number(vnDateMatch[1])).padStart(2, '0');
+    const mm = String(Number(vnDateMatch[2])).padStart(2, '0');
+    const yyyy = vnDateMatch[3];
+    return getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
+  }
+
+  // Range like "30/11 - 05/12/2026" or "Từ 30/11 đến 05/12/2026" -> use start date with end year
+  const rangeMatch = fullText.match(
+    /(\d{1,2})[/.-](\d{1,2})\s*(?:[-–~]|đến)\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/i
+  );
+  if (rangeMatch) {
+    const startD = Number(rangeMatch[1]);
+    const startM = Number(rangeMatch[2]);
+    const endM = Number(rangeMatch[4]);
+    let yyyy = Number(rangeMatch[5]);
+    if (startM === 12 && endM === 1) yyyy -= 1;
+    if (startM >= 1 && startM <= 12 && startD >= 1 && startD <= 31) {
+      return getMondayOfWeek(`${yyyy}-${String(startM).padStart(2, '0')}-${String(startD).padStart(2, '0')}`);
+    }
+  }
+
+  const slashMatch = fullText.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+  if (slashMatch) {
+    const dd = String(Number(slashMatch[1])).padStart(2, '0');
+    const mm = String(Number(slashMatch[2])).padStart(2, '0');
+    const yyyy = slashMatch[3];
+    return getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
+  }
+
+  const shortHintMatch = (sectionHintName || '').match(/(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}))?/);
+  if (shortHintMatch) {
+    const dd = Number(shortHintMatch[1]);
+    const mm = Number(shortHintMatch[2]);
+    const yyyy = shortHintMatch[3] || fallbackYear;
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return getMondayOfWeek(`${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`);
+    }
+  }
+
+  const shortWeekDate = fullText.match(/(?:tuần|từ\s*ngày|từ)\s*\d*\s*[:(\-–]?\s*(\d{1,2})[/.-](\d{1,2})\b/i);
+  if (shortWeekDate) {
+    const dd = Number(shortWeekDate[1]);
+    const mm = Number(shortWeekDate[2]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return getMondayOfWeek(`${fallbackYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`);
+    }
+  }
+
+  return effectiveFallback;
+}
+
 export function extractMetadataFromLines(lines: string[], fallbackMonday: string, fallbackSchoolName = 'Trường mới từ TKB') {
   const fullHeaderText = lines.join('\n');
 
@@ -365,27 +517,7 @@ export function extractMetadataFromLines(lines: string[], fallbackMonday: string
     schoolName = candidate || fallbackSchoolName;
   }
 
-  let effectiveMondayDate = /^\d{4}-\d{2}-\d{2}$/.test(fallbackMonday)
-    ? getMondayOfWeek(fallbackMonday)
-    : fallbackMonday;
-
-  const vnDateMatch = fullHeaderText.match(
-    /ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i
-  );
-  if (vnDateMatch) {
-    const dd = String(Number(vnDateMatch[1])).padStart(2, '0');
-    const mm = String(Number(vnDateMatch[2])).padStart(2, '0');
-    const yyyy = vnDateMatch[3];
-    effectiveMondayDate = getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
-  } else {
-    const slashMatch = fullHeaderText.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
-    if (slashMatch) {
-      const dd = String(Number(slashMatch[1])).padStart(2, '0');
-      const mm = String(Number(slashMatch[2])).padStart(2, '0');
-      const yyyy = slashMatch[3];
-      effectiveMondayDate = getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
-    }
-  }
+  const effectiveMondayDate = parseDateFromTextWithFallback(fullHeaderText, fallbackMonday);
 
   const phoneMatch = fullHeaderText.match(/(?:ĐT|SĐT|Điện thoại|Tel)[:\s]*([0-9.\s-]{8,15})/i);
   const addressMatch = fullHeaderText.match(/(?:Địa chỉ|ĐC)[:\s]*([^\n]+)/i);
@@ -394,7 +526,7 @@ export function extractMetadataFromLines(lines: string[], fallbackMonday: string
   const teacherMatch = fullHeaderText.match(/Giáo viên\s*[:\-]\s*([^\n]+)/i);
   if (teacherMatch) {
     const cand = teacherMatch[1].trim();
-    if (!/^(ic3|tiếng anh|english|tin học|nước ngoài|bộ môn)$/i.test(cand)) {
+    if (!/^(ic3|tiếng anh|english|tin học|nước ngoài|bộ môn|tabn|thqt|tin qt)/i.test(cand)) {
       defaultTeacherName = cand;
     }
   }
@@ -424,32 +556,11 @@ export function extractSectionMetadata(
 } {
   const fullText = lines.join('\n');
 
-  let effectiveMondayDate = /^\d{4}-\d{2}-\d{2}$/.test(fallbackMonday)
-    ? getMondayOfWeek(fallbackMonday)
-    : fallbackMonday;
-
-  const vnDateMatch = fullText.match(/ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i);
-  if (vnDateMatch) {
-    const dd = String(Number(vnDateMatch[1])).padStart(2, '0');
-    const mm = String(Number(vnDateMatch[2])).padStart(2, '0');
-    const yyyy = vnDateMatch[3];
-    effectiveMondayDate = getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
-  } else {
-    const slashMatch = fullText.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
-    if (slashMatch) {
-      const dd = String(Number(slashMatch[1])).padStart(2, '0');
-      const mm = String(Number(slashMatch[2])).padStart(2, '0');
-      const yyyy = slashMatch[3];
-      effectiveMondayDate = getMondayOfWeek(`${yyyy}-${mm}-${dd}`);
-    } else if (sectionHintName) {
-      const hintDate = sectionHintName.match(/(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}))?/);
-      if (hintDate && hintDate[3]) {
-        effectiveMondayDate = getMondayOfWeek(
-          `${hintDate[3]}-${String(Number(hintDate[2])).padStart(2, '0')}-${String(Number(hintDate[1])).padStart(2, '0')}`
-        );
-      }
-    }
-  }
+  const effectiveMondayDate = parseDateFromTextWithFallback(
+    fullText,
+    fallbackMonday,
+    sectionHintName
+  );
 
   let subject = fallbackSubject;
   const cleanSubjectCandidate = (raw: string): string => {
@@ -513,6 +624,13 @@ export function extractSectionMetadata(
           break;
         }
       }
+
+      // Check direct target subject keyword in heading e.g. "Giáo viên IC3", "TKB Tiếng Anh Bản Ngữ"
+      const targetSubj = extractTargetSubjectKeyword(line);
+      if (targetSubj) {
+        subject = targetSubj;
+        break;
+      }
     }
   }
 
@@ -521,7 +639,8 @@ export function extractSectionMetadata(
     sectionHintName &&
     !/^(sheet\s*\d+|trang\s*\d+|tkb|thoi\s*khoa\s*bieu)$/i.test(normalizeViSearch(sectionHintName))
   ) {
-    const cleanedHint = cleanSubjectCandidate(sectionHintName);
+    const hintTarget = extractTargetSubjectKeyword(sectionHintName);
+    const cleanedHint = hintTarget || cleanSubjectCandidate(sectionHintName);
     if (cleanedHint) subject = cleanedHint;
   }
 
@@ -529,7 +648,7 @@ export function extractSectionMetadata(
   const teacherMatch = fullText.match(/(?:giáo\s*viên|gv\s*giảng\s*dạy|gv)\s*[:\-]\s*([^\n|,;]+)/i);
   if (teacherMatch) {
     const cand = teacherMatch[1].trim();
-    if (cand && !/^(ic3|tiếng anh|english|tin học|nước ngoài|bộ môn)$/i.test(cand)) {
+    if (cand && !/^(ic3|tiếng anh|english|tin học|nước ngoài|bộ môn|tabn|thqt|tin qt)/i.test(cand)) {
       teacherName = cand;
     }
   } else {
@@ -548,16 +667,30 @@ export function extractSectionMetadata(
 export function finalizeParsedResult(
   schoolMeta: ReturnType<typeof extractMetadataFromLines>,
   allSlots: ParsedPdfResult['slots'],
-  startedAtPerfMs: number
+  startedAtPerfMs: number,
+  extraDetectedSubjects: string[] = []
 ): ParsedPdfResult {
-  const deduped: ParsedPdfResult['slots'] = [];
+  const dedupedAll: ParsedPdfResult['slots'] = [];
   const seenKeys = new Set<string>();
   for (const s of allSlots) {
     const key = `${s.className.toLowerCase()}|${s.slotDate}|${s.startTime}|${s.endTime}|${s.subject.toLowerCase()}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    deduped.push(s);
+    dedupedAll.push(s);
   }
+
+  const detectedSet = new Set<string>(
+    extraDetectedSubjects.map((s) => s.trim()).filter(Boolean)
+  );
+  for (const s of dedupedAll) {
+    const subj = (s.subject || '').trim();
+    if (subj) detectedSet.add(subj);
+  }
+  const detectedSubjects = Array.from(detectedSet);
+  const skippedSubjects: string[] = [];
+
+  // Keep 100% of all detected subjects across all weeks
+  const deduped = dedupedAll;
 
   deduped.sort((a, b) => {
     if (a.slotDate !== b.slotDate) return a.slotDate.localeCompare(b.slotDate);
@@ -589,6 +722,8 @@ export function finalizeParsedResult(
     slots: deduped,
     effectiveMondayDate: schoolMeta.effectiveMondayDate,
     parseMs: Math.round(performance.now() - startedAtPerfMs),
+    detectedSubjects,
+    skippedSubjects,
   };
 }
 
@@ -644,7 +779,8 @@ export function parse2DGridRows(
     const dowCol = findCol([(h) => h === 'thu' || h === 'day']);
     const startCol = findCol([(h) => h.includes('bat dau') || h === 'start']);
     const endCol = findCol([(h) => h.includes('ket thuc') || h === 'end']);
-    const periodCol = findCol([(h) => h.includes('tiet') || h === 'buoi']);
+    const sessionCol = findCol([(h) => h === 'buoi' || h === 'ca' || h === 'session']);
+    const periodCol = findCol([(h) => h.includes('tiet') || h === 'period']);
     const classCol = findCol([(h) => h === 'lop' || h === 'lop hoc' || h === 'ten lop' || h === 'class']);
     const subjectCol = findCol([
       (h) =>
@@ -702,22 +838,27 @@ export function parse2DGridRows(
         return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
       };
 
+      const rawSession = sessionCol >= 0 ? (row[sessionCol] || '').trim() : '';
+      const parsedSession = rawSession ? parseSessionLabel(rawSession) : null;
       const rawPeriod = periodCol >= 0 ? (row[periodCol] || '').trim() : '';
       const pNumMatch = rawPeriod.match(/(\d+)/);
       const pNum = pNumMatch ? Math.min(5, Math.max(1, Number(pNumMatch[1]))) : 1;
       const isAfternoon =
+        parsedSession === 'afternoon' ||
         /chiều|afternoon/i.test(rawPeriod) ||
-        (normTimeVal(rawStart) ? Number(normTimeVal(rawStart).split(':')[0]) >= 12 : false);
+        (parsedSession !== 'morning' &&
+          (normTimeVal(rawStart) ? Number(normTimeVal(rawStart).split(':')[0]) >= 12 : false));
 
       const defaults = isAfternoon ? AFTERNOON_PERIOD_TIMES[pNum] : MORNING_PERIOD_TIMES[pNum];
       const startTime = normTimeVal(rawStart) || defaults.start;
       const endTime = normTimeVal(rawEnd) || defaults.end;
       const periodName =
-        rawPeriod && /tiết/i.test(rawPeriod)
+        rawPeriod && /tiết/i.test(rawPeriod) && /sáng|chiều/i.test(rawPeriod)
           ? rawPeriod
           : `${isAfternoon ? 'Chiều' : 'Sáng'} - Tiết ${pNum}`;
 
-      const subject = (subjectCol >= 0 ? (row[subjectCol] || '').trim() : '') || 'English';
+      const subject =
+        (subjectCol >= 0 ? (row[subjectCol] || '').trim() : '') || defaultSubject || 'English';
       const teacherName =
         (teacherCol >= 0 ? (row[teacherCol] || '').trim() : '') || defaultTeacherName;
       const room = roomCol >= 0 ? (row[roomCol] || '').trim() : '';
@@ -852,6 +993,39 @@ export function parse2DGridRows(
       hIdx + 1 < weekdayHeaderIndices.length ? weekdayHeaderIndices[hIdx + 1] : rows.length;
     const hdrRow = rows[hdrRowIdx];
 
+    // Extract optional explicit dates from hdrRow or intervening date row (e.g. "Thứ 2 (30/11)" or row of "30/11")
+    const fallbackYr = /^\d{4}/.test(activeSectionMonday)
+      ? activeSectionMonday.slice(0, 4)
+      : String(new Date().getFullYear());
+    const extractDateToken = (txt: string): string | null => {
+      const mFull = txt.match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+      if (mFull) {
+        const dd = Number(mFull[1]);
+        const mm = Number(mFull[2]);
+        if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+          return `${mFull[3]}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+        }
+      }
+      const mShort = txt.match(/\b(\d{1,2})[/.-](\d{1,2})\b/);
+      if (mShort) {
+        const dd = Number(mShort[1]);
+        const mm = Number(mShort[2]);
+        if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+          return `${fallbackYr}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+        }
+      }
+      return null;
+    };
+
+    const dowDateOverride = new Map<number, string>();
+    for (let c = 0; c < hdrRow.length; c++) {
+      const d = parseWeekdayHeader(hdrRow[c] || '');
+      if (d !== null) {
+        const dt = extractDateToken(hdrRow[c] || '');
+        if (dt) dowDateOverride.set(d, dt);
+      }
+    }
+
     // Look up to 3 rows below hdrRowIdx for SÁNG / CHIỀU sub-columns (allows an intervening date row)
     let subRowIdx = hdrRowIdx + 1;
     let subRow: string[] = [];
@@ -864,6 +1038,25 @@ export function parse2DGridRows(
         isMultiSubjectMatrix = true;
         break;
       }
+    }
+
+    // Check intervening rows (or hdrRow+1) for column dates aligned with weekday header
+    const dateProbeLimit = isMultiSubjectMatrix ? subRowIdx : Math.min(hdrRowIdx + 2, nextHdrIdx);
+    for (let probe = hdrRowIdx + 1; probe < dateProbeLimit; probe++) {
+      const cand = rows[probe] || [];
+      let lastHeaderDow = 0;
+      for (let c = 0; c < Math.max(hdrRow.length, cand.length); c++) {
+        const hd = parseWeekdayHeader(hdrRow[c] || '');
+        if (hd !== null) lastHeaderDow = hd;
+        if (lastHeaderDow > 0 && !dowDateOverride.has(lastHeaderDow)) {
+          const dt = extractDateToken(cand[c] || '');
+          if (dt) dowDateOverride.set(lastHeaderDow, dt);
+        }
+      }
+    }
+    const firstHeaderDate = dowDateOverride.get(1) || Array.from(dowDateOverride.values())[0];
+    if (firstHeaderDate) {
+      activeSectionMonday = getMondayOfWeek(firstHeaderDate);
     }
 
     if (isMultiSubjectMatrix) {
@@ -989,7 +1182,7 @@ export function parse2DGridRows(
           slots.push({
             className: parsedCell.className,
             dayOfWeek: col.dow,
-            slotDate: addDaysIso(activeSectionMonday, col.dow - 1),
+            slotDate: dowDateOverride.get(col.dow) || addDaysIso(activeSectionMonday, col.dow - 1),
             periodName: `${col.session === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${effectivePeriod}`,
             startTime: parsedCell.startTime || defaults.start,
             endTime: parsedCell.endTime || defaults.end,
@@ -1031,16 +1224,48 @@ export function parse2DGridRows(
       let morningCounter = 0;
       let afternoonCounter = 0;
 
-      for (let r = hdrRowIdx + 1; r < nextHdrIdx; r++) {
+      const dataStartRow =
+        dateProbeLimit > hdrRowIdx + 1 &&
+        (rows[hdrRowIdx + 1] || []).some((c) => Boolean(extractDateToken(c)))
+          ? dateProbeLimit
+          : hdrRowIdx + 1;
+
+      for (let r = dataStartRow; r < nextHdrIdx; r++) {
         const row = rows[r];
         if (!row || row.every((c) => !c.trim())) continue;
 
-        const leftText = row.slice(0, Math.max(1, firstDayColIdx)).join(' ').trim();
+        const leftCells = row.slice(0, Math.max(1, firstDayColIdx)).map((c) => c.trim()).filter(Boolean);
+        const leftText = leftCells.join(' ').trim();
         const rowJoined = row.join(' ').trim();
-        if (/buổi\s*chiều|\bchiều\b/i.test(leftText) || /^buổi\s*chiều$/i.test(rowJoined)) {
+
+        let detectedRowSession: 'morning' | 'afternoon' | null = null;
+        for (const lc of leftCells) {
+          const ps = parseSessionLabel(lc);
+          if (ps) {
+            detectedRowSession = ps;
+            break;
+          }
+          if (/^(?:buổi\s*)?(?:sáng|s)\b/i.test(lc)) {
+            detectedRowSession = 'morning';
+            break;
+          }
+          if (/^(?:buổi\s*)?(?:chiều|c)\b/i.test(lc)) {
+            detectedRowSession = 'afternoon';
+            break;
+          }
+        }
+        if (!detectedRowSession) {
+          if (/buổi\s*chiều|\bchiều\b/i.test(leftText) || /^buổi\s*chiều(?:\s*\(c\))?$/i.test(rowJoined)) {
+            detectedRowSession = 'afternoon';
+          } else if (/buổi\s*sáng|\bsáng\b/i.test(leftText) || /^buổi\s*sáng(?:\s*\(s\))?$/i.test(rowJoined)) {
+            detectedRowSession = 'morning';
+          }
+        }
+
+        if (detectedRowSession === 'afternoon') {
           currentSession = 'afternoon';
           if (dayCols.every((dc) => !(row[dc.colIdx] || '').trim())) continue;
-        } else if (/buổi\s*sáng|\bsáng\b/i.test(leftText) || /^buổi\s*sáng$/i.test(rowJoined)) {
+        } else if (detectedRowSession === 'morning') {
           currentSession = 'morning';
           if (dayCols.every((dc) => !(row[dc.colIdx] || '').trim())) continue;
         }
@@ -1050,6 +1275,9 @@ export function parse2DGridRows(
         let periodNum: number;
         if (explicitP && Number(explicitP[1]) >= 1 && Number(explicitP[1]) <= 6) {
           periodNum = Number(explicitP[1]);
+          if (!detectedRowSession && currentSession === 'morning' && morningCounter >= 4 && periodNum === 1) {
+            currentSession = 'afternoon';
+          }
           if (currentSession === 'afternoon') afternoonCounter = periodNum;
           else morningCounter = periodNum;
         } else {
@@ -1081,7 +1309,7 @@ export function parse2DGridRows(
           slots.push({
             className: parsedCell.className,
             dayOfWeek: dc.dow,
-            slotDate: addDaysIso(activeSectionMonday, dc.dow - 1),
+            slotDate: dowDateOverride.get(dc.dow) || addDaysIso(activeSectionMonday, dc.dow - 1),
             periodName: `${currentSession === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`,
             startTime: parsedCell.startTime || defaults.start,
             endTime: parsedCell.endTime || defaults.end,

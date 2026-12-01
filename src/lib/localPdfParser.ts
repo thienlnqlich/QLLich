@@ -137,6 +137,18 @@ function extractTableLines(opList: { fnArray: number[]; argsArray: unknown[] }):
       continue;
     }
 
+    if (fn === OPS.rectangle) {
+      const rect = opList.argsArray[i] as number[] | undefined;
+      if (rect && rect.length >= 4) {
+        const [rx, ry, rw, rh] = rect;
+        recordSegment(rx, ry, rx + rw, ry);
+        recordSegment(rx + rw, ry, rx + rw, ry + rh);
+        recordSegment(rx + rw, ry + rh, rx, ry + rh);
+        recordSegment(rx, ry + rh, rx, ry);
+      }
+      continue;
+    }
+
     if (fn === OPS.constructPath) {
       const args = opList.argsArray[i] as [unknown, unknown];
       const rawCoords = args?.[1];
@@ -282,7 +294,9 @@ function buildMatrixLayoutFromHeader(
     if (grp) grp.push(sb);
     else subRows.push([sb]);
   }
-  const subBoxes = subRows.find((g) => g.length >= 4) || rawSubBoxes;
+  const qualifyingSubRows = subRows.filter((g) => g.length >= 4);
+  const subBoxes =
+    qualifyingSubRows.sort((a, b) => b.length - a.length || b[0].y - a[0].y)[0] || rawSubBoxes;
   const subMinY = subBoxes.reduce((m, b) => Math.min(m, b.y), header.headerY - 18);
 
   const sortedDays = [...header.cols].sort((a, b) => a.cx - b.cx);
@@ -542,11 +556,12 @@ function parseMultiSubjectPageWithLayout(
   // Extract GV / Subject label for each block from left column (excluding TIẾT digit boxes)
   for (let blkIdx = 0; blkIdx < blocks.length; blkIdx++) {
     const blk = blocks[blkIdx];
+    const gvMaxBound = layout.tietMinX > 25 ? layout.tietMinX - 1 : layout.gvMaxX + 10;
     const gvBoxes = boxes
       .filter(
         (b) =>
           !tietBoxSet.has(b) &&
-          b.cx <= layout.gvMaxX + 10 &&
+          b.cx <= gvMaxBound &&
           b.y <= blk.topY + 5 &&
           b.y >= blk.bottomY - 5
       )
@@ -777,6 +792,7 @@ export async function parseTimetablePdfLocally(
       .filter((b) => /buổi\s*(sáng|chiều)|sáng|chiều/i.test(b.str))
       .map((b) => ({
         y: b.y,
+        cx: b.cx,
         session: /chiều/i.test(b.str) ? ('afternoon' as const) : ('morning' as const),
       }));
 
@@ -871,9 +887,9 @@ export async function parseTimetablePdfLocally(
       }
 
       const inlineAfternoonMarker =
-        validHeaders.length === 1 && baseSession === 'morning'
+        baseSession === 'morning'
           ? sectionMarkers
-              .filter((m) => m.session === 'afternoon' && m.y < headerBottomLine - 40)
+              .filter((m) => m.session === 'afternoon' && m.y < headerBottomLine - 20 && m.y > nextHeaderY)
               .sort((a, b) => b.y - a.y)[0]
           : undefined;
 
@@ -885,23 +901,49 @@ export async function parseTimetablePdfLocally(
         midY: number;
       }> = [];
 
+      const firstDayColX = colBounds[0].minX;
+
       if (rowLines.length >= 2) {
         let morningCounter = 0;
         let afternoonCounter = 0;
+        let currentRowSession: 'morning' | 'afternoon' = baseSession;
         for (let r = 0; r < rowLines.length - 1; r++) {
           const topY = rowLines[r];
           const bottomY = rowLines[r + 1];
           const midY = (topY + bottomY) / 2;
-          const rowSession: 'morning' | 'afternoon' =
-            inlineAfternoonMarker && midY < inlineAfternoonMarker.y ? 'afternoon' : baseSession;
 
-          if (rowSession === 'morning') {
-            morningCounter += 1;
+          // Check left-of-days boxes for explicit S/Sáng/C/Chiều & Tiết 1..6
+          const leftRowBoxes = boxes.filter(
+            (b) => b.cx < firstDayColX + 2 && b.y + b.height * 0.3 <= topY + 3 && b.y + b.height * 0.3 >= bottomY - 3
+          );
+          let explicitSession: 'morning' | 'afternoon' | null = null;
+          let explicitPeriod: number | null = null;
+          for (const lb of leftRowBoxes) {
+            const ps = parseSessionLabel(lb.str);
+            if (ps) explicitSession = ps;
+            const pd = parsePeriodDigit(lb.str);
+            if (pd !== null) explicitPeriod = pd;
+          }
+
+          if (explicitSession) {
+            currentRowSession = explicitSession;
+          } else if (inlineAfternoonMarker && midY < inlineAfternoonMarker.y) {
+            currentRowSession = 'afternoon';
+          } else if (
+            currentRowSession === 'morning' &&
+            morningCounter >= 4 &&
+            explicitPeriod === 1
+          ) {
+            currentRowSession = 'afternoon';
+          }
+
+          if (currentRowSession === 'morning') {
+            morningCounter = explicitPeriod ?? morningCounter + 1;
             if (morningCounter <= 6) {
               rowBands.push({ periodNum: morningCounter, session: 'morning', topY, bottomY, midY });
             }
           } else {
-            afternoonCounter += 1;
+            afternoonCounter = explicitPeriod ?? afternoonCounter + 1;
             if (afternoonCounter <= 6) {
               rowBands.push({
                 periodNum: afternoonCounter,
@@ -1018,13 +1060,14 @@ export async function parseTimetablePdfLocally(
     };
   }
 
-  const earliestSlot = [...allSlots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
+  const finalized = finalizeParsedResult(schoolMeta, allSlots, startedAt);
+  const earliestSlot = [...finalized.slots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
   if (earliestSlot) {
-    schoolMeta.effectiveMondayDate = getMondayOfWeek(earliestSlot.slotDate);
+    finalized.effectiveMondayDate = getMondayOfWeek(earliestSlot.slotDate);
   }
 
   return {
-    parsed: finalizeParsedResult(schoolMeta, allSlots, startedAt),
+    parsed: finalized,
     needsAiFallback: false,
   };
 }

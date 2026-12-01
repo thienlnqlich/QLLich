@@ -179,8 +179,18 @@ export async function parseTimetableWordLocally(
     throw new Error('Không tìm thấy bảng Thời khóa biểu nào trong file Word (.docx).');
   }
 
+  const effectiveTopLines = [...topLines];
+  if (effectiveTopLines.length === 0 && sections[0]?.rows?.length > 0) {
+    for (const row of sections[0].rows) {
+      if (row.filter((c) => parseWeekdayHeader(c) !== null).length >= 2) break;
+      const joined = row.map((c) => c.trim()).filter(Boolean).join(' ');
+      if (joined) effectiveTopLines.push(joined);
+      if (effectiveTopLines.length >= 8) break;
+    }
+  }
+
   const fallbackName = file.name.replace(/\.[^.]+$/, '').trim() || 'Trường mới từ Word';
-  const schoolMeta = extractMetadataFromLines(topLines, weekStartDate, fallbackName);
+  const schoolMeta = extractMetadataFromLines(effectiveTopLines, weekStartDate, fallbackName);
 
   const allSlots: ParsedPdfResult['slots'] = [];
   let carriedCtx: CarriedMatrixGridContext | null = null;
@@ -223,12 +233,13 @@ export async function parseTimetableWordLocally(
     );
   }
 
-  const earliest = [...allSlots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
+  const finalized = finalizeParsedResult(schoolMeta, allSlots, startedAt);
+  const earliest = [...finalized.slots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
   if (earliest) {
-    schoolMeta.effectiveMondayDate = getMondayOfWeek(earliest.slotDate);
+    finalized.effectiveMondayDate = getMondayOfWeek(earliest.slotDate);
   }
 
-  return finalizeParsedResult(schoolMeta, allSlots, startedAt);
+  return finalized;
 }
 
 function formatExcelCell(cell: XLSX.CellObject | undefined): string {
@@ -342,17 +353,19 @@ export async function parseTimetableExcelLocally(
 
   const allSlots: ParsedPdfResult['slots'] = [];
   let carriedCtx: CarriedMatrixGridContext | null = null;
+  let activeSheetMonday = schoolMeta.effectiveMondayDate;
 
   for (const sg of sheetGrids) {
     if (sg.rows.length === 0) continue;
     const topLines = extractSheetTopLines(sg.rows);
     const sheetMeta = extractSectionMetadata(
       topLines,
-      schoolMeta.effectiveMondayDate,
+      activeSheetMonday,
       '',
       schoolMeta.defaultTeacherName,
       sg.name
     );
+    activeSheetMonday = sheetMeta.effectiveMondayDate;
 
     // Check if this sheet has its own weekday/tabular header; if not, it may be a continuation sheet
     const hasOwnHeader = sg.rows.some((row) => row.filter((c) => parseWeekdayHeader(c) !== null).length >= 2);
@@ -375,10 +388,11 @@ export async function parseTimetableExcelLocally(
     );
   }
 
-  const earliest = [...allSlots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
+  const finalized = finalizeParsedResult(schoolMeta, allSlots, startedAt);
+  const earliest = [...finalized.slots].sort((a, b) => a.slotDate.localeCompare(b.slotDate))[0];
   if (earliest) {
-    schoolMeta.effectiveMondayDate = getMondayOfWeek(earliest.slotDate);
+    finalized.effectiveMondayDate = getMondayOfWeek(earliest.slotDate);
   }
 
-  return finalizeParsedResult(schoolMeta, allSlots, startedAt);
+  return finalized;
 }

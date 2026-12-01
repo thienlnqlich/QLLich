@@ -216,4 +216,6 @@ export interface ParsedPdfResult {
   }>;
   effectiveMondayDate?: string;
   parseMs?: number;
+  detectedSubjects?: string[];
+  skippedSubjects?: string[];
 }

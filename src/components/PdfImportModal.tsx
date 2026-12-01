@@ -504,7 +504,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
         ({ slot }) => parseSlotSessionAndPeriod(slot.periodName, slot.startTime).session === sessionKey
       );
       const maxPeriod = Math.max(
-        4,
+        5,
         ...sessionSlots.map(({ slot }) => parseSlotSessionAndPeriod(slot.periodName, slot.startTime).periodNum)
       );
       const periodNums = Array.from({ length: Math.min(6, maxPeriod) }, (_, i) => i + 1);
@@ -610,8 +610,8 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Hỗ trợ đọc TKB từ <strong>Hình ảnh (.png, .jpg, dán Ctrl+V)</strong>, <strong>PDF (.pdf)</strong>,{' '}
-              <strong>Word (.docx)</strong> và <strong>Excel (.xlsx, .xls, .csv)</strong>; xuất đầy đủ tất cả các môn và phân trang mỗi trang 1 môn/tuần.
+              Đọc tất cả các môn (không bỏ sót môn nào) từ <strong>Hình ảnh (.png, .jpg, Ctrl+V)</strong>, <strong>PDF (.pdf)</strong>,{' '}
+              <strong>Word (.docx)</strong>, <strong>Excel (.xlsx, .xls, .csv)</strong> theo tuần (Thứ 2–Thứ 7, Sáng (S) Tiết 1–5 &amp; Chiều (C) Tiết 1–5).
             </p>
           </div>
           <button
@@ -701,7 +701,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                       </span>
                     </span>
                     <span className="mt-1 text-xs text-slate-500">
-                      Đang đọc đủ 100% các môn, các khối lớp và chia trang theo từng tuần
+                      Đang đọc đủ 100% tất cả các môn theo tuần (Thứ 2–Thứ 7, Sáng (S) &amp; Chiều (C) Tiết 1–5)
                     </span>
                   </>
                 ) : (
