@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { apiFetch, formatVnd, getDaysRemaining } from '../lib/api';
+import { SearchableSelect } from '../components/SearchableSelect';
 import type { Teacher, TeacherType, UserRole } from '../types';
 
 interface TeachersPageProps {
@@ -624,14 +625,16 @@ export function TeachersPage({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Trạng thái</label>
-                  <select
+                  <SearchableSelect
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as 'active' | 'inactive')}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                  >
-                    <option value="active">Đang giảng dạy</option>
-                    <option value="inactive">Tạm ngưng</option>
-                  </select>
+                    onChange={(val) => setStatus(val as 'active' | 'inactive')}
+                    searchPlaceholder="Tìm trạng thái..."
+                    options={[
+                      { value: 'active', label: 'Đang giảng dạy' },
+                      { value: 'inactive', label: 'Tạm ngưng' },
+                    ]}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
                 </div>
               </div>
 

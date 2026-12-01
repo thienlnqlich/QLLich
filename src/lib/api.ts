@@ -105,6 +105,59 @@ export function getMondayOfWeek(isoDate: string): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function buildValidIso(year: number, month: number, day: number): string | null {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function parseQuickDateToIso(raw: string, fallbackYear?: number): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (isoMatch) {
+    return buildValidIso(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  // DD/MM/YYYY or D/M/YYYY or DD-MM-YYYY
+  const dmyMatch = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (dmyMatch) {
+    return buildValidIso(Number(dmyMatch[3]), Number(dmyMatch[2]), Number(dmyMatch[1]));
+  }
+
+  // DDMMYYYY (8 digits)
+  const compactMatch = text.match(/^(\d{2})(\d{2})(\d{4})$/);
+  if (compactMatch) {
+    return buildValidIso(Number(compactMatch[3]), Number(compactMatch[2]), Number(compactMatch[1]));
+  }
+
+  // MM/YYYY or M/YYYY -> 1st day of that month
+  const myMatch = text.match(/^(\d{1,2})[-/.](\d{4})$/);
+  if (myMatch) {
+    return buildValidIso(Number(myMatch[2]), Number(myMatch[1]), 1);
+  }
+
+  // DD/MM or D/M -> uses fallbackYear (or current year)
+  const dmMatch = text.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  if (dmMatch) {
+    const yr = fallbackYear || new Date().getFullYear();
+    return buildValidIso(yr, Number(dmMatch[2]), Number(dmMatch[1]));
+  }
+
+  return null;
+}
+
 export function getDaysRemaining(targetIso: string | null): number | null {
   if (!targetIso) return null;
   const todayIso = getTodayIso();

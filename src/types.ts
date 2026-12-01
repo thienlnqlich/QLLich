@@ -58,6 +58,7 @@ export interface TimetableSlot {
   id: number;
   school_id: number;
   school_name?: string;
+  school_address?: string;
   class_id: number;
   class_name?: string;
   teacher_id: number | null;
@@ -81,6 +82,8 @@ export interface TimetableSlot {
   substitute_assistant_name?: string | null;
   substitute_assistant_nationality?: string | null;
   substitute_assistant_hourly_rate?: number | null;
+  is_cancelled?: number;
+  cancel_reason?: string;
   slot_date: string;
   day_of_week: number;
   period_name: string;

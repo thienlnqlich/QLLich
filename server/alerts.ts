@@ -99,6 +99,7 @@ export async function runDailyAlertChecks(): Promise<{
      LEFT JOIN teachers t ON t.id = ts.teacher_id
      LEFT JOIN teachers ta ON ta.id = ts.assistant_id
      WHERE ts.slot_date = ?
+       AND COALESCE(ts.is_cancelled, 0) = 0
        AND (
          ts.teacher_id IS NULL
          OR (COALESCE(ts.is_teacher_absent, 0) = 1 AND ts.substitute_teacher_id IS NULL)

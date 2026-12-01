@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Database, Mail, Plus, Shield, Trash2, X } from 'lucide-react';
 import { apiFetch, getRoleLabel } from '../lib/api';
+import { SearchableSelect } from '../components/SearchableSelect';
 import type { User, UserRole } from '../types';
 
 interface UsersPageProps {
@@ -157,16 +158,19 @@ export function UsersPage({ currentUser }: UsersPageProps) {
                     <td className="px-4 py-3 font-mono-num text-slate-700">{u.username}</td>
                     <td className="px-4 py-3 text-slate-600">{u.email}</td>
                     <td className="px-4 py-3">
-                      <select
+                      <SearchableSelect
                         disabled={isSelf}
                         value={u.role}
-                        onChange={(e) => handleRoleChange(u.id, e.target.value as UserRole)}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:bg-slate-50"
-                      >
-                        <option value="admin">{getRoleLabel('admin')}</option>
-                        <option value="hr_manager">{getRoleLabel('hr_manager')}</option>
-                        <option value="hr_staff">{getRoleLabel('hr_staff')}</option>
-                      </select>
+                        onChange={(val) => handleRoleChange(u.id, val as UserRole)}
+                        searchPlaceholder="Tìm vai trò..."
+                        menuMinWidth={200}
+                        options={[
+                          { value: 'admin', label: getRoleLabel('admin') },
+                          { value: 'hr_manager', label: getRoleLabel('hr_manager') },
+                          { value: 'hr_staff', label: getRoleLabel('hr_staff') },
+                        ]}
+                        className="min-w-[170px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:bg-slate-50"
+                      />
                     </td>
                     <td className="px-4 py-3 text-xs">
                       <button
@@ -246,15 +250,17 @@ export function UsersPage({ currentUser }: UsersPageProps) {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Vai trò *</label>
-                  <select
+                  <SearchableSelect
                     value={role}
-                    onChange={(e) => setRole(e.target.value as UserRole)}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                  >
-                    <option value="hr_manager">Trưởng phòng nhân sự</option>
-                    <option value="hr_staff">Nhân sự phòng NS</option>
-                    <option value="admin">Quản trị hệ thống</option>
-                  </select>
+                    onChange={(val) => setRole(val as UserRole)}
+                    searchPlaceholder="Tìm vai trò..."
+                    options={[
+                      { value: 'hr_manager', label: 'Trưởng phòng nhân sự' },
+                      { value: 'hr_staff', label: 'Nhân sự phòng NS' },
+                      { value: 'admin', label: 'Quản trị hệ thống' },
+                    ]}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
                 </div>
               </div>
 

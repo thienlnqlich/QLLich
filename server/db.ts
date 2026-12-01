@@ -125,6 +125,8 @@ export async function initDatabase(): Promise<void> {
       is_assistant_absent INTEGER NOT NULL DEFAULT 0,
       assistant_absent_reason TEXT NOT NULL DEFAULT '',
       substitute_assistant_id INTEGER,
+      is_cancelled INTEGER NOT NULL DEFAULT 0,
+      cancel_reason TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
       FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
@@ -216,6 +218,12 @@ export async function initDatabase(): Promise<void> {
     await db.execute(
       `ALTER TABLE timetable_slots ADD COLUMN substitute_assistant_id INTEGER REFERENCES teachers(id) ON DELETE SET NULL`
     );
+  }
+  if (!existingCols.has('is_cancelled')) {
+    await db.execute(`ALTER TABLE timetable_slots ADD COLUMN is_cancelled INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!existingCols.has('cancel_reason')) {
+    await db.execute(`ALTER TABLE timetable_slots ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''`);
   }
   await db.execute(`CREATE INDEX IF NOT EXISTS idx_timetable_substitute ON timetable_slots(substitute_teacher_id)`);
   await db.execute(`CREATE INDEX IF NOT EXISTS idx_timetable_assistant ON timetable_slots(assistant_id)`);

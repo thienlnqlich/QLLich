@@ -1,9 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Ban,
   CalendarDays,
-  ChevronLeft,
-  ChevronRight,
   CopyCheck,
   Edit3,
   FileUp,
@@ -12,6 +11,8 @@ import {
   Plus,
   Printer,
   Save,
+  StickyNote,
+  TableProperties,
   Trash2,
   UserCheck,
   UserPlus,
@@ -25,12 +26,20 @@ import {
   getMondayOfWeek,
   getTodayIso,
 } from '../lib/api';
+import { DetailedTimetableView } from '../components/DetailedTimetableView';
+import { WeekJumpInput } from '../components/WeekJumpInput';
+import { SearchableSelect } from '../components/SearchableSelect';
 import type { ClassItem, School, Teacher, TimetableSlot } from '../types';
 
 interface TimetablePageProps {
   schools: School[];
   classes: ClassItem[];
   teachers: Teacher[];
+  focusRequest?: {
+    schoolId?: number;
+    viewMode?: 'grid' | 'detailed';
+    nonce: number;
+  } | null;
   onRefreshGlobal: () => void;
   onOpenPdfImport: () => void;
 }
@@ -104,10 +113,15 @@ export function TimetablePage({
   schools,
   classes,
   teachers,
+  focusRequest,
   onRefreshGlobal,
   onOpenPdfImport,
 }: TimetablePageProps) {
-  const [selectedSchoolId, setSelectedSchoolId] = useState<number>(schools[0]?.id || 0);
+  const [viewMode, setViewMode] = useState<'grid' | 'detailed'>(focusRequest?.viewMode || 'grid');
+  const [detailRefreshTick, setDetailRefreshTick] = useState(0);
+  const [selectedSchoolId, setSelectedSchoolId] = useState<number>(
+    focusRequest?.schoolId || schools[0]?.id || 0
+  );
   const [selectedClassId, setSelectedClassId] = useState<number>(0);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [showSunday, setShowSunday] = useState(false);
@@ -136,6 +150,8 @@ export function TimetablePage({
   const [formAssistantId, setFormAssistantId] = useState<string>('');
   const [formRoom, setFormRoom] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [formIsCancelled, setFormIsCancelled] = useState(false);
+  const [formCancelReason, setFormCancelReason] = useState('');
   const [savingSlot, setSavingSlot] = useState(false);
   const [slotFormError, setSlotFormError] = useState('');
 
@@ -144,7 +160,16 @@ export function TimetablePage({
   const [quickTeacherId, setQuickTeacherId] = useState<string>('');
   const [quickRequiresAssistant, setQuickRequiresAssistant] = useState<boolean>(true);
   const [quickAssistantId, setQuickAssistantId] = useState<string>('');
+  const [quickNotes, setQuickNotes] = useState<string>('');
   const [assignError, setAssignError] = useState('');
+
+  // Quick Cancel & Note Modal (Per-Period Management)
+  const [cancelNoteSlot, setCancelNoteSlot] = useState<TimetableSlot | null>(null);
+  const [cnIsCancelled, setCnIsCancelled] = useState(false);
+  const [cnCancelReason, setCnCancelReason] = useState('');
+  const [cnNotes, setCnNotes] = useState('');
+  const [cnSaving, setCnSaving] = useState(false);
+  const [cnError, setCnError] = useState('');
 
   // Sync Month Modal
   const [syncModalOpen, setSyncModalOpen] = useState(false);
@@ -215,6 +240,17 @@ export function TimetablePage({
     (t) => t.status === 'active' && t.teacher_type === 'assistant'
   );
   const allActiveStaff = teachers.filter((t) => t.status === 'active');
+
+  useEffect(() => {
+    if (!focusRequest?.nonce) return;
+    if (focusRequest.schoolId) {
+      setSelectedSchoolId(focusRequest.schoolId);
+      setSelectedClassId(0);
+    }
+    if (focusRequest.viewMode) {
+      setViewMode(focusRequest.viewMode);
+    }
+  }, [focusRequest]);
 
   useEffect(() => {
     if (schools.length > 0 && !schools.some((s) => s.id === selectedSchoolId)) {
@@ -337,6 +373,8 @@ export function TimetablePage({
     );
     setFormRoom(defaultClassObj?.room || '');
     setFormNotes('');
+    setFormIsCancelled(false);
+    setFormCancelReason('');
     setSlotFormError('');
     setSlotModalOpen(true);
   };
@@ -353,7 +391,9 @@ export function TimetablePage({
     setFormRequiresAssistant(Number(slot.requires_assistant ?? 1) === 1);
     setFormAssistantId(slot.assistant_id ? String(slot.assistant_id) : '');
     setFormRoom(slot.room);
-    setFormNotes(slot.notes);
+    setFormNotes(slot.notes || '');
+    setFormIsCancelled(Number(slot.is_cancelled || 0) === 1);
+    setFormCancelReason(slot.cancel_reason || '');
     setSlotFormError('');
     setSlotModalOpen(true);
   };
@@ -361,6 +401,10 @@ export function TimetablePage({
   const handleSaveSlot = async (e: FormEvent) => {
     e.preventDefault();
     setSlotFormError('');
+    if (!formClassId) {
+      setSlotFormError('Vui lòng chọn lớp học.');
+      return;
+    }
     setSavingSlot(true);
     try {
       if (editingSlot) {
@@ -380,6 +424,19 @@ export function TimetablePage({
             notes: formNotes,
           }),
         });
+        const wasCancelled = Number(editingSlot.is_cancelled || 0) === 1;
+        if (
+          formIsCancelled !== wasCancelled ||
+          (formIsCancelled && formCancelReason.trim() !== (editingSlot.cancel_reason || '').trim())
+        ) {
+          await apiFetch(`/api/timetable/${editingSlot.id}/cancel`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              isCancelled: formIsCancelled,
+              cancelReason: formIsCancelled ? formCancelReason.trim() || 'Hủy lịch' : '',
+            }),
+          });
+        }
       } else {
         await apiFetch('/api/timetable', {
           method: 'POST',
@@ -401,6 +458,7 @@ export function TimetablePage({
       }
       setSlotModalOpen(false);
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setSlotFormError(err instanceof Error ? err.message : 'Không thể lưu tiết học.');
@@ -412,6 +470,7 @@ export function TimetablePage({
   const handleDeleteSlot = async (id: number) => {
     await apiFetch(`/api/timetable/${id}`, { method: 'DELETE' });
     await fetchSlots();
+    setDetailRefreshTick((t) => t + 1);
     onRefreshGlobal();
   };
 
@@ -420,6 +479,7 @@ export function TimetablePage({
     setQuickTeacherId(slot.teacher_id ? String(slot.teacher_id) : '');
     setQuickRequiresAssistant(Number(slot.requires_assistant ?? 1) === 1);
     setQuickAssistantId(slot.assistant_id ? String(slot.assistant_id) : '');
+    setQuickNotes(slot.notes || '');
     setAssignError('');
   };
 
@@ -434,13 +494,65 @@ export function TimetablePage({
           teacherId: quickTeacherId ? Number(quickTeacherId) : null,
           requiresAssistant: quickRequiresAssistant,
           assistantId: quickRequiresAssistant && quickAssistantId ? Number(quickAssistantId) : null,
+          notes: quickNotes,
         }),
       });
       setAssigningSlot(null);
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setAssignError(err instanceof Error ? err.message : 'Không thể phân công nhân sự.');
+    }
+  };
+
+  const openCancelNoteModal = (slot: TimetableSlot, defaultCancel?: boolean) => {
+    const currentlyCancelled = Number(slot.is_cancelled || 0) === 1;
+    setCancelNoteSlot(slot);
+    setCnIsCancelled(defaultCancel !== undefined ? defaultCancel : currentlyCancelled);
+    setCnCancelReason(slot.cancel_reason || '');
+    setCnNotes(slot.notes || '');
+    setCnError('');
+  };
+
+  const handleSaveCancelNote = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cancelNoteSlot) return;
+    setCnSaving(true);
+    setCnError('');
+    try {
+      const wasCancelled = Number(cancelNoteSlot.is_cancelled || 0) === 1;
+      if (
+        cnIsCancelled !== wasCancelled ||
+        (cnIsCancelled && cnCancelReason.trim() !== (cancelNoteSlot.cancel_reason || '').trim())
+      ) {
+        await apiFetch(`/api/timetable/${cancelNoteSlot.id}/cancel`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            isCancelled: cnIsCancelled,
+            cancelReason: cnIsCancelled ? cnCancelReason.trim() || 'Hủy lịch' : '',
+          }),
+        });
+      }
+      if (cnNotes.trim() !== (cancelNoteSlot.notes || '').trim()) {
+        await apiFetch(`/api/timetable/${cancelNoteSlot.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ notes: cnNotes.trim() }),
+        });
+      }
+      setCancelNoteSlot(null);
+      setBannerMsg(
+        cnIsCancelled
+          ? `Đã hủy lịch lớp ${cancelNoteSlot.class_name} ngày ${cancelNoteSlot.slot_date} (0 đ).`
+          : `Đã cập nhật ghi chú & lịch dạy lớp ${cancelNoteSlot.class_name} ngày ${cancelNoteSlot.slot_date}.`
+      );
+      await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
+      onRefreshGlobal();
+    } catch (err) {
+      setCnError(err instanceof Error ? err.message : 'Không thể lưu trạng thái hủy lịch / ghi chú.');
+    } finally {
+      setCnSaving(false);
     }
   };
 
@@ -494,6 +606,7 @@ export function TimetablePage({
         );
       }
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setAbsError(err instanceof Error ? err.message : 'Không thể cập nhật trạng thái báo nghỉ.');
@@ -534,6 +647,7 @@ export function TimetablePage({
         `Đã đồng bộ thành công ${totalCreated} tiết học cho tháng ${targetMonth} (bỏ qua ${totalSkipped} tiết đã tồn tại).`
       );
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể đồng bộ tháng.');
@@ -621,6 +735,7 @@ export function TimetablePage({
         `Đã cập nhật TKB trường: sửa ${res.updatedCount} tiết, thêm ${res.createdCount} tiết, xóa ${res.deletedCount} tiết.`
       );
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setBulkError(err instanceof Error ? err.message : 'Không thể lưu thay đổi.');
@@ -720,6 +835,7 @@ export function TimetablePage({
         setBannerMsg(`Đã cập nhật phân công thành công cho ${res.assignedCount} tiết học.`);
       }
       await fetchSlots();
+      setDetailRefreshTick((t) => t + 1);
       onRefreshGlobal();
     } catch (err) {
       setBulkAssignError(err instanceof Error ? err.message : 'Không thể gán nhân sự hàng loạt.');
@@ -729,6 +845,7 @@ export function TimetablePage({
   };
 
   const unassignedCount = slots.filter((s) => {
+    if (Number(s.is_cancelled || 0) === 1) return false;
     const missingMain = !s.teacher_id || (Number(s.is_teacher_absent || 0) === 1 && !s.substitute_teacher_id);
     const reqAsst = Number(s.requires_assistant ?? 1) === 1;
     const missingAsst =
@@ -843,23 +960,33 @@ export function TimetablePage({
                               const hasAsstSub = Boolean(slot.substitute_assistant_id);
                               const needsAsst = reqAsst && (!hasAsst || (isAsstAbsent && !hasAsstSub));
 
-                              const needsCoverage = needsMain || needsAsst;
-                              const anySub = (isAbsent && hasSub) || (reqAsst && isAsstAbsent && hasAsstSub);
+                              const isCancelled = Number(slot.is_cancelled || 0) === 1;
+                              const needsCoverage = !isCancelled && (needsMain || needsAsst);
+                              const anySub = !isCancelled && ((isAbsent && hasSub) || (reqAsst && isAsstAbsent && hasAsstSub));
                               const hrs = calcDurationHours(slot.start_time, slot.end_time);
                               return (
                                 <div
                                   key={slot.id}
                                   className={`relative rounded px-1.5 py-1 transition-colors ${
-                                    needsCoverage
-                                      ? 'bg-red-50/75'
-                                      : anySub
-                                        ? 'bg-amber-50/80'
-                                        : 'bg-white'
+                                    isCancelled
+                                      ? 'bg-rose-50/70 opacity-70'
+                                      : needsCoverage
+                                        ? 'bg-red-50/75'
+                                        : anySub
+                                          ? 'bg-amber-50/80'
+                                          : 'bg-white'
                                   }`}
                                 >
+                                  {isCancelled && (
+                                    <div className="mb-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-700">
+                                      Đã hủy lịch (0 đ)
+                                    </div>
+                                  )}
                                   {/* Primary PDF cell text: Class - Subject */}
                                   <div
-                                    className="text-sm font-semibold text-slate-950 leading-tight"
+                                    className={`text-sm font-semibold leading-tight ${
+                                      isCancelled ? 'text-slate-500 line-through' : 'text-slate-950'
+                                    }`}
                                     style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}
                                   >
                                     {slot.class_name}
@@ -981,11 +1108,28 @@ export function TimetablePage({
                                         Chỉ 1 GV chính (Không TG)
                                       </button>
                                     )}
+                                    {/* Notes & Cancel Reason badge */}
+                                    {(slot.notes || (isCancelled && slot.cancel_reason)) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openCancelNoteModal(slot)}
+                                        title="Nhấp để chỉnh sửa ghi chú hoặc trạng thái hủy lịch"
+                                        className={`mt-0.5 block w-full truncate rounded px-1 py-0.5 text-center text-[10px] ${
+                                          isCancelled
+                                            ? 'bg-rose-100/80 text-rose-800'
+                                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                                        }`}
+                                      >
+                                        {isCancelled && slot.cancel_reason
+                                          ? `Hủy: ${slot.cancel_reason}${slot.notes ? ` · ${slot.notes}` : ''}`
+                                          : `Ghi chú: ${slot.notes}`}
+                                      </button>
+                                    )}
                                   </div>
 
-                                  {/* Hover Absence / Edit / Delete */}
+                                  {/* Hover Absence / Cancel / Note / Edit / Delete */}
                                   <div className="absolute right-0.5 top-0.5 hidden items-center gap-0.5 rounded bg-white/95 px-0.5 shadow-sm group-hover:flex print:hidden">
-                                    {hasTeacher && (
+                                    {hasTeacher && !isCancelled && (
                                       <button
                                         type="button"
                                         onClick={() => openAbsenceModal(slot, 'main')}
@@ -999,7 +1143,7 @@ export function TimetablePage({
                                         <UserX className="h-3 w-3" />
                                       </button>
                                     )}
-                                    {reqAsst && hasAsst && (
+                                    {reqAsst && hasAsst && !isCancelled && (
                                       <button
                                         type="button"
                                         onClick={() => openAbsenceModal(slot, 'assistant')}
@@ -1013,6 +1157,34 @@ export function TimetablePage({
                                         <UserX className="h-3 w-3" />
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openCancelNoteModal(slot, false)}
+                                      className={`rounded p-0.5 ${
+                                        slot.notes
+                                          ? 'text-teal-700 hover:bg-teal-50'
+                                          : 'text-slate-500 hover:text-teal-700'
+                                      }`}
+                                      title="Ghi chú tiết học"
+                                    >
+                                      <StickyNote className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openCancelNoteModal(slot, !isCancelled)}
+                                      className={`rounded p-0.5 ${
+                                        isCancelled
+                                          ? 'text-emerald-700 hover:bg-emerald-50'
+                                          : 'text-slate-500 hover:text-rose-700'
+                                      }`}
+                                      title={isCancelled ? 'Khôi phục tiết đã hủy' : 'Hủy lịch tiết này (0 đ)'}
+                                    >
+                                      {isCancelled ? (
+                                        <UserCheck className="h-3 w-3" />
+                                      ) : (
+                                        <Ban className="h-3 w-3" />
+                                      )}
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => openEditSlot(slot)}
@@ -1070,6 +1242,33 @@ export function TimetablePage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-slate-200/80 p-1">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'grid'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Bảng TKB tuần
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('detailed')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'detailed'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <TableProperties className="h-3.5 w-3.5" />
+              Lịch chi tiết từng trường
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => window.print()}
@@ -1128,57 +1327,92 @@ export function TimetablePage({
         </div>
       </div>
 
+      {viewMode === 'detailed' ? (
+        <DetailedTimetableView
+          schools={schools}
+          classes={classes}
+          teachers={teachers}
+          selectedSchoolId={selectedSchoolId}
+          focusSchoolSyncNonce={focusRequest?.nonce || 0}
+          selectedTeacherId={selectedTeacherId}
+          weekStart={weekStart}
+          weekEnd={weekEnd}
+          refreshTick={detailRefreshTick}
+          onSelectSchoolId={(sid) => {
+            setSelectedSchoolId(sid);
+            setSelectedClassId(0);
+          }}
+          onSelectWeekStart={(mondayIso) => setWeekStart(mondayIso)}
+          onShiftWeek={(delta) => setWeekStart(addDaysIso(weekStart, delta))}
+          onResetToThisWeek={() => setWeekStart(getMondayOfWeek(getTodayIso()))}
+          onOpenEditSlot={openEditSlot}
+          onOpenAbsenceModal={openAbsenceModal}
+          onRefreshParent={() => {
+            void fetchSlots();
+            onRefreshGlobal();
+          }}
+        />
+      ) : (
+      <>
+
       {/* Filters & Week Bar */}
       <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 print:hidden">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-500">Trường học</label>
-            <select
-              value={selectedSchoolId}
-              onChange={(e) => setSelectedSchoolId(Number(e.target.value))}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
-            >
-              {schools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              value={String(selectedSchoolId)}
+              onChange={(val) => setSelectedSchoolId(Number(val))}
+              searchPlaceholder="Tìm trường học..."
+              menuMinWidth={260}
+              options={schools.map((s) => ({
+                value: String(s.id),
+                label: s.name,
+                searchText: `${s.code || ''} ${s.address || ''}`,
+              }))}
+              className="min-w-[190px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+            />
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-500">Lớp học</label>
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(Number(e.target.value))}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
-            >
-              <option value={0}>Tất cả lớp của trường</option>
-              {schoolClasses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  Lớp {c.name} {c.room ? `(${c.room})` : ''}
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              value={String(selectedClassId)}
+              onChange={(val) => setSelectedClassId(Number(val))}
+              searchPlaceholder="Tìm lớp..."
+              menuMinWidth={200}
+              options={[
+                { value: '0', label: 'Tất cả lớp của trường' },
+                ...schoolClasses.map((c) => ({
+                  value: String(c.id),
+                  label: `Lớp ${c.name}${c.room ? ` (${c.room})` : ''}`,
+                  searchText: c.grade_level || '',
+                })),
+              ]}
+              className="min-w-[165px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+            />
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-500">GV chính / Trợ giảng</label>
-            <select
+            <SearchableSelect
               value={selectedTeacherId}
-              onChange={(e) => setSelectedTeacherId(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
-            >
-              <option value="">Tất cả nhân sự</option>
-              <option value="unassigned">Thiếu GV / Trợ giảng / Cần dạy thay</option>
-              <option value="missing_assistant">Thiếu Trợ giảng (ở các tiết có TG)</option>
-              <option value="absent_need_sub">Báo nghỉ (chưa có người dạy thay)</option>
-              {teachers.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.full_name} ({t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'})
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedTeacherId}
+              searchPlaceholder="Tìm giáo viên / trợ giảng..."
+              menuMinWidth={260}
+              options={[
+                { value: '', label: 'Tất cả nhân sự' },
+                { value: 'unassigned', label: 'Thiếu GV / Trợ giảng / Cần dạy thay' },
+                { value: 'missing_assistant', label: 'Thiếu Trợ giảng (ở các tiết có TG)' },
+                { value: 'absent_need_sub', label: 'Báo nghỉ (chưa có người dạy thay)' },
+                ...teachers.map((t) => ({
+                  value: String(t.id),
+                  label: `${t.full_name} (${t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'})`,
+                  searchText: `${t.nationality || ''} ${t.phone || ''}`,
+                })),
+              ]}
+              className="min-w-[200px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
+            />
           </div>
 
           <label className="inline-flex items-center gap-1.5 pb-2 text-xs font-medium text-slate-600">
@@ -1192,37 +1426,13 @@ export function TimetablePage({
           </label>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setWeekStart(addDaysIso(weekStart, -7))}
-            className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
-            title="Tuần trước"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-800 font-mono-num">
-            <CalendarDays className="h-4 w-4 text-teal-700" />
-            <span>
-              {weekStart} → {weekEnd}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setWeekStart(addDaysIso(weekStart, 7))}
-            className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
-            title="Tuần sau"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setWeekStart(getMondayOfWeek(getTodayIso()))}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-          >
-            Tuần này
-          </button>
-        </div>
+        <WeekJumpInput
+          weekStart={weekStart}
+          weekEnd={weekEnd}
+          onSelectWeekStart={(mondayIso) => setWeekStart(mondayIso)}
+          onShiftWeek={(delta) => setWeekStart(addDaysIso(weekStart, delta))}
+          onResetToThisWeek={() => setWeekStart(getMondayOfWeek(getTodayIso()))}
+        />
       </div>
 
       {bannerMsg && (
@@ -1317,11 +1527,13 @@ export function TimetablePage({
           {renderSessionTable('Buổi chiều', 'afternoon', AFTERNOON_PERIODS)}
         </div>
       </div>
+      </>
+      )}
 
       {/* Add/Edit Slot Modal */}
       {slotModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <h2 className="font-display text-lg font-bold text-slate-900">
                 {editingSlot ? 'Chỉnh sửa tiết học' : 'Thêm tiết học mới'}
@@ -1335,7 +1547,7 @@ export function TimetablePage({
               </button>
             </div>
 
-            <form onSubmit={handleSaveSlot} className="p-6 space-y-4">
+            <form onSubmit={handleSaveSlot} className="overflow-y-auto p-6 space-y-4">
               {slotFormError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
                   {slotFormError}
@@ -1345,11 +1557,9 @@ export function TimetablePage({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Lớp học *</label>
-                  <select
-                    required
+                  <SearchableSelect
                     value={formClassId}
-                    onChange={(e) => {
-                      const nextCid = e.target.value;
+                    onChange={(nextCid) => {
                       setFormClassId(nextCid);
                       if (!editingSlot) {
                         const clsObj = schoolClasses.find((c) => String(c.id) === nextCid);
@@ -1361,14 +1571,15 @@ export function TimetablePage({
                         }
                       }
                     }}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                  >
-                    {schoolClasses.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        Lớp {c.name} {c.has_assistant === 0 ? '(Chỉ 1 GV chính)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    options={schoolClasses.map((c) => ({
+                      value: String(c.id),
+                      label: `Lớp ${c.name}${c.has_assistant === 0 ? ' (Chỉ 1 GV chính)' : ''}`,
+                      searchText: `${c.name} ${c.grade_level || ''} ${c.room || ''}`,
+                    }))}
+                    placeholder="-- Chọn lớp học --"
+                    searchPlaceholder="Tìm tên lớp..."
+                    className="w-full"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">Ngày dạy *</label>
@@ -1449,18 +1660,21 @@ export function TimetablePage({
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Giáo viên chính (GVNN)
                 </label>
-                <select
+                <SearchableSelect
                   value={formTeacherId}
-                  onChange={(e) => setFormTeacherId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="">-- Chưa phân công GV chính --</option>
-                  {activeMainTeachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} ({t.nationality})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setFormTeacherId}
+                  options={[
+                    { value: '', label: '-- Chưa phân công GV chính --' },
+                    ...activeMainTeachers.map((t) => ({
+                      value: String(t.id),
+                      label: `${t.full_name} (${t.nationality})`,
+                      searchText: `${t.full_name} ${t.nationality || ''} ${t.email || ''}`,
+                    })),
+                  ]}
+                  placeholder="-- Chưa phân công GV chính --"
+                  searchPlaceholder="Gõ tên giáo viên..."
+                  className="w-full"
+                />
               </div>
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
@@ -1480,18 +1694,21 @@ export function TimetablePage({
 
                 {formRequiresAssistant && (
                   <div>
-                    <select
+                    <SearchableSelect
                       value={formAssistantId}
-                      onChange={(e) => setFormAssistantId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-600 focus:outline-none"
-                    >
-                      <option value="">-- Chưa phân công Trợ giảng --</option>
-                      {activeAssistants.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.full_name} ({t.nationality})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setFormAssistantId}
+                      options={[
+                        { value: '', label: '-- Chưa phân công Trợ giảng --' },
+                        ...activeAssistants.map((t) => ({
+                          value: String(t.id),
+                          label: `${t.full_name} (${t.nationality})`,
+                          searchText: `${t.full_name} ${t.nationality || ''} ${t.email || ''}`,
+                        })),
+                      ]}
+                      placeholder="-- Chưa phân công Trợ giảng --"
+                      searchPlaceholder="Gõ tên trợ giảng..."
+                      className="w-full"
+                    />
                     {activeAssistants.length === 0 && (
                       <p className="mt-1 text-[11px] text-amber-700">
                         Chưa có hồ sơ Trợ giảng nào. Hãy thêm ở mục &ldquo;GVNN &amp; Trợ giảng&rdquo;.
@@ -1500,6 +1717,50 @@ export function TimetablePage({
                   </div>
                 )}
               </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Ghi chú tiết học</label>
+                <input
+                  type="text"
+                  value={formNotes}
+                  onChange={(e) => setFormNotes(e.target.value)}
+                  placeholder="VD: Dạy bù, đổi phòng, dặn dò bài giảng..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+
+              {editingSlot && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3 space-y-2.5">
+                  <label className="flex items-start gap-2 text-xs font-semibold text-rose-900">
+                    <input
+                      type="checkbox"
+                      checked={formIsCancelled}
+                      onChange={(e) => setFormIsCancelled(e.target.checked)}
+                      className="mt-0.5 rounded border-rose-300 text-rose-700"
+                    />
+                    <span>
+                      Hủy lịch tiết học này (không tính lương 0 đ)
+                      <span className="mt-0.5 block font-normal text-rose-700">
+                        Tiết bị hủy sẽ được gạch ngang trên TKB và không cộng giờ vào bảng lương.
+                      </span>
+                    </span>
+                  </label>
+                  {formIsCancelled && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-rose-900">
+                        Lý do hủy lịch
+                      </label>
+                      <input
+                        type="text"
+                        value={formCancelReason}
+                        onChange={(e) => setFormCancelReason(e.target.value)}
+                        placeholder="VD: Trường nghỉ lễ, lớp đi dã ngoại..."
+                        className="w-full rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-sm focus:border-rose-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex justify-end gap-3 border-t border-slate-200 pt-4">
                 <button
@@ -1556,18 +1817,21 @@ export function TimetablePage({
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Giáo viên chính (GVNN)</label>
-                <select
+                <SearchableSelect
                   value={quickTeacherId}
-                  onChange={(e) => setQuickTeacherId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="">-- Bỏ phân công GV chính --</option>
-                  {activeMainTeachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} · {t.nationality}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setQuickTeacherId}
+                  options={[
+                    { value: '', label: '-- Bỏ phân công GV chính --' },
+                    ...activeMainTeachers.map((t) => ({
+                      value: String(t.id),
+                      label: `${t.full_name} · ${t.nationality}`,
+                      searchText: `${t.full_name} ${t.nationality || ''}`,
+                    })),
+                  ]}
+                  placeholder="-- Bỏ phân công GV chính --"
+                  searchPlaceholder="Gõ tên giáo viên..."
+                  className="w-full"
+                />
               </div>
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
@@ -1586,19 +1850,33 @@ export function TimetablePage({
                 </label>
 
                 {quickRequiresAssistant && (
-                  <select
+                  <SearchableSelect
                     value={quickAssistantId}
-                    onChange={(e) => setQuickAssistantId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-600 focus:outline-none"
-                  >
-                    <option value="">-- Chưa chọn Trợ giảng --</option>
-                    {activeAssistants.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.full_name} · {t.nationality}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setQuickAssistantId}
+                    options={[
+                      { value: '', label: '-- Chưa chọn Trợ giảng --' },
+                      ...activeAssistants.map((t) => ({
+                        value: String(t.id),
+                        label: `${t.full_name} · ${t.nationality}`,
+                        searchText: `${t.full_name} ${t.nationality || ''}`,
+                      })),
+                    ]}
+                    placeholder="-- Chưa chọn Trợ giảng --"
+                    searchPlaceholder="Gõ tên trợ giảng..."
+                    className="w-full"
+                  />
                 )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Ghi chú tiết học</label>
+                <input
+                  type="text"
+                  value={quickNotes}
+                  onChange={(e) => setQuickNotes(e.target.value)}
+                  placeholder="VD: Dặn dò bài giảng, ghi chú tiết..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                />
               </div>
 
               {(assigningSlot.teacher_id || (Number(assigningSlot.requires_assistant ?? 1) === 1 && assigningSlot.assistant_id)) && (
@@ -1637,20 +1915,40 @@ export function TimetablePage({
                 </div>
               )}
 
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setAssigningSlot(null)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => {
+                    const target = assigningSlot;
+                    setAssigningSlot(null);
+                    openCancelNoteModal(target, Number(target.is_cancelled || 0) !== 1);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${
+                    Number(assigningSlot.is_cancelled || 0) === 1
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  }`}
                 >
-                  Hủy
+                  <Ban className="h-3.5 w-3.5" />
+                  {Number(assigningSlot.is_cancelled || 0) === 1
+                    ? 'Khôi phục tiết đã hủy'
+                    : 'Hủy lịch tiết này (0 đ)'}
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
-                >
-                  Lưu phân công
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAssigningSlot(null)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                  >
+                    Lưu phân công
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1748,24 +2046,25 @@ export function TimetablePage({
 
             {/* School Selector & Quick Date Shift Tool */}
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 bg-slate-50 px-6 py-3">
-              <div>
+              <div className="min-w-[260px]">
                 <label className="mb-1 block text-xs font-semibold text-slate-600">Đang chỉnh sửa cho trường</label>
-                <select
-                  value={bulkSchoolId}
-                  onChange={(e) => {
-                    const nextId = Number(e.target.value);
+                <SearchableSelect
+                  value={String(bulkSchoolId)}
+                  onChange={(val) => {
+                    const nextId = Number(val);
                     setBulkSchoolId(nextId);
                     setSelectedSchoolId(nextId);
                     loadSchoolSlotsForBulk(nextId);
                   }}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  {schools.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                  options={schools.map((s) => ({
+                    value: String(s.id),
+                    label: s.name,
+                    searchText: `${s.name} ${s.code || ''} ${s.address || ''}`,
+                  }))}
+                  placeholder="-- Chọn trường --"
+                  searchPlaceholder="Gõ tên trường..."
+                  className="w-full"
+                />
               </div>
 
               <div className="flex flex-wrap items-end gap-2">
@@ -1854,21 +2153,22 @@ export function TimetablePage({
                             return (
                               <tr key={row.tempKey} className="hover:bg-slate-50/70">
                                 <td className="px-2 py-1.5">
-                                  <select
-                                    value={row.classId}
-                                    onChange={(e) => {
+                                  <SearchableSelect
+                                    value={String(row.classId)}
+                                    onChange={(val) => {
                                       const next = [...bulkRows];
-                                      next[idx] = { ...row, classId: Number(e.target.value) };
+                                      next[idx] = { ...row, classId: Number(val) };
                                       setBulkRows(next);
                                     }}
-                                    className="rounded border border-slate-200 bg-white px-2 py-1"
-                                  >
-                                    {bulkSchoolClasses.map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {c.name}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={bulkSchoolClasses.map((c) => ({
+                                      value: String(c.id),
+                                      label: c.name,
+                                      searchText: `${c.name} ${c.grade_level || ''}`,
+                                    }))}
+                                    searchPlaceholder="Tìm lớp..."
+                                    className="w-24 text-xs"
+                                    menuMinWidth={160}
+                                  />
                                 </td>
                                 <td className="px-2 py-1.5">
                                   <input
@@ -1931,22 +2231,26 @@ export function TimetablePage({
                                   />
                                 </td>
                                 <td className="px-2 py-1.5">
-                                  <select
+                                  <SearchableSelect
                                     value={row.teacherId}
-                                    onChange={(e) => {
+                                    onChange={(val) => {
                                       const next = [...bulkRows];
-                                      next[idx] = { ...row, teacherId: e.target.value };
+                                      next[idx] = { ...row, teacherId: val };
                                       setBulkRows(next);
                                     }}
-                                    className="w-36 rounded border border-slate-200 bg-white px-2 py-1"
-                                  >
-                                    <option value="">-- Chưa có GV --</option>
-                                    {activeMainTeachers.map((t) => (
-                                      <option key={t.id} value={t.id}>
-                                        {t.full_name}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={[
+                                      { value: '', label: '-- Chưa có GV --' },
+                                      ...activeMainTeachers.map((t) => ({
+                                        value: String(t.id),
+                                        label: t.full_name,
+                                        searchText: `${t.full_name} ${t.nationality || ''}`,
+                                      })),
+                                    ]}
+                                    placeholder="-- Chưa có GV --"
+                                    searchPlaceholder="Tìm GV..."
+                                    className="w-36 text-xs"
+                                    menuMinWidth={210}
+                                  />
                                 </td>
                                 <td className="px-2 py-1.5 text-center">
                                   <input
@@ -1968,22 +2272,26 @@ export function TimetablePage({
                                 </td>
                                 <td className="px-2 py-1.5">
                                   {row.requiresAssistant ? (
-                                    <select
+                                    <SearchableSelect
                                       value={row.assistantId}
-                                      onChange={(e) => {
+                                      onChange={(val) => {
                                         const next = [...bulkRows];
-                                        next[idx] = { ...row, assistantId: e.target.value };
+                                        next[idx] = { ...row, assistantId: val };
                                         setBulkRows(next);
                                       }}
-                                      className="w-36 rounded border border-slate-200 bg-white px-2 py-1"
-                                    >
-                                      <option value="">-- Chưa có TG --</option>
-                                      {activeAssistants.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.full_name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                      options={[
+                                        { value: '', label: '-- Chưa có TG --' },
+                                        ...activeAssistants.map((t) => ({
+                                          value: String(t.id),
+                                          label: t.full_name,
+                                          searchText: `${t.full_name} ${t.nationality || ''}`,
+                                        })),
+                                      ]}
+                                      placeholder="-- Chưa có TG --"
+                                      searchPlaceholder="Tìm TG..."
+                                      className="w-36 text-xs"
+                                      menuMinWidth={210}
+                                    />
                                   ) : (
                                     <span className="text-[11px] text-slate-400">Chỉ GV chính</span>
                                   )}
@@ -2177,38 +2485,43 @@ export function TimetablePage({
                         <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                           Giáo viên chính (GVNN) áp dụng
                         </label>
-                        <select
+                        <SearchableSelect
                           value={bulkAssignAllTeacherId}
-                          onChange={(e) => setBulkAssignAllTeacherId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                        >
-                          <option value="__skip__">-- Giữ nguyên GV chính hiện tại --</option>
-                          <option value="">-- Bỏ phân công GV chính tất cả --</option>
-                          {activeMainTeachers.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.full_name} ({t.nationality})
-                            </option>
-                          ))}
-                        </select>
+                          onChange={setBulkAssignAllTeacherId}
+                          options={[
+                            { value: '__skip__', label: '-- Giữ nguyên GV chính hiện tại --' },
+                            { value: '', label: '-- Bỏ phân công GV chính tất cả --' },
+                            ...activeMainTeachers.map((t) => ({
+                              value: String(t.id),
+                              label: `${t.full_name} (${t.nationality})`,
+                              searchText: `${t.full_name} ${t.nationality || ''}`,
+                            })),
+                          ]}
+                          placeholder="-- Giữ nguyên GV chính hiện tại --"
+                          searchPlaceholder="Gõ tên GV..."
+                          className="w-full"
+                        />
                       </div>
 
                       <div>
                         <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                           Chế độ Trợ giảng toàn tuần
                         </label>
-                        <select
+                        <SearchableSelect
                           value={bulkAssignAllReqAsst}
-                          onChange={(e) => {
-                            const v = e.target.value as '__skip__' | '1' | '0';
+                          onChange={(val) => {
+                            const v = val as '__skip__' | '1' | '0';
                             setBulkAssignAllReqAsst(v);
                             if (v === '0') setBulkAssignAllAssistantId('__skip__');
                           }}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-600 focus:outline-none"
-                        >
-                          <option value="__skip__">-- Giữ nguyên cấu hình từng lớp/tiết --</option>
-                          <option value="1">Bật Trợ giảng cho toàn bộ TKB</option>
-                          <option value="0">Chỉ 1 GV chính (Tắt Trợ giảng toàn bộ)</option>
-                        </select>
+                          options={[
+                            { value: '__skip__', label: '-- Giữ nguyên cấu hình từng lớp/tiết --' },
+                            { value: '1', label: 'Bật Trợ giảng cho toàn bộ TKB' },
+                            { value: '0', label: 'Chỉ 1 GV chính (Tắt Trợ giảng toàn bộ)' },
+                          ]}
+                          searchPlaceholder="Tìm chế độ..."
+                          className="w-full"
+                        />
                       </div>
                     </div>
 
@@ -2217,19 +2530,22 @@ export function TimetablePage({
                         <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                           Trợ giảng (TA) áp dụng cho các tiết có Trợ giảng
                         </label>
-                        <select
+                        <SearchableSelect
                           value={bulkAssignAllAssistantId}
-                          onChange={(e) => setBulkAssignAllAssistantId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-600 focus:outline-none"
-                        >
-                          <option value="__skip__">-- Giữ nguyên Trợ giảng hiện tại --</option>
-                          <option value="">-- Bỏ phân công Trợ giảng tất cả --</option>
-                          {activeAssistants.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.full_name} ({t.nationality})
-                            </option>
-                          ))}
-                        </select>
+                          onChange={setBulkAssignAllAssistantId}
+                          options={[
+                            { value: '__skip__', label: '-- Giữ nguyên Trợ giảng hiện tại --' },
+                            { value: '', label: '-- Bỏ phân công Trợ giảng tất cả --' },
+                            ...activeAssistants.map((t) => ({
+                              value: String(t.id),
+                              label: `${t.full_name} (${t.nationality})`,
+                              searchText: `${t.full_name} ${t.nationality || ''}`,
+                            })),
+                          ]}
+                          placeholder="-- Giữ nguyên Trợ giảng hiện tại --"
+                          searchPlaceholder="Gõ tên trợ giảng..."
+                          className="w-full"
+                        />
                       </div>
                     )}
                   </div>
@@ -2263,30 +2579,33 @@ export function TimetablePage({
                                 {clsSlots.length}
                               </td>
                               <td className="px-3 py-2.5">
-                                <select
+                                <SearchableSelect
                                   value={entry.teacherId}
-                                  onChange={(e) =>
+                                  onChange={(val) =>
                                     setBulkAssignByClass({
                                       ...bulkAssignByClass,
-                                      [String(cls.id)]: { ...entry, teacherId: e.target.value },
+                                      [String(cls.id)]: { ...entry, teacherId: val },
                                     })
                                   }
-                                  className="w-full min-w-[160px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-teal-600 focus:outline-none"
-                                >
-                                  <option value="__skip__">-- Giữ nguyên GV chính --</option>
-                                  <option value="">-- Bỏ GV chính lớp này --</option>
-                                  {activeMainTeachers.map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.full_name}
-                                    </option>
-                                  ))}
-                                </select>
+                                  options={[
+                                    { value: '__skip__', label: '-- Giữ nguyên GV chính --' },
+                                    { value: '', label: '-- Bỏ GV chính lớp này --' },
+                                    ...activeMainTeachers.map((t) => ({
+                                      value: String(t.id),
+                                      label: t.full_name,
+                                      searchText: `${t.full_name} ${t.nationality || ''}`,
+                                    })),
+                                  ]}
+                                  searchPlaceholder="Tìm GV..."
+                                  className="w-full min-w-[160px] text-xs"
+                                  menuMinWidth={210}
+                                />
                               </td>
                               <td className="px-3 py-2.5">
-                                <select
+                                <SearchableSelect
                                   value={entry.requiresAssistant}
-                                  onChange={(e) => {
-                                    const nextReq = e.target.value as '__skip__' | '1' | '0';
+                                  onChange={(val) => {
+                                    const nextReq = val as '__skip__' | '1' | '0';
                                     setBulkAssignByClass({
                                       ...bulkAssignByClass,
                                       [String(cls.id)]: {
@@ -2296,35 +2615,41 @@ export function TimetablePage({
                                       },
                                     });
                                   }}
-                                  className="w-full min-w-[140px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
-                                >
-                                  <option value="__skip__">-- Giữ nguyên --</option>
-                                  <option value="1">Có Trợ giảng</option>
-                                  <option value="0">Chỉ 1 GV chính</option>
-                                </select>
+                                  options={[
+                                    { value: '__skip__', label: '-- Giữ nguyên --' },
+                                    { value: '1', label: 'Có Trợ giảng' },
+                                    { value: '0', label: 'Chỉ 1 GV chính' },
+                                  ]}
+                                  searchPlaceholder="Tìm chế độ..."
+                                  className="w-full min-w-[140px] text-xs"
+                                  menuMinWidth={170}
+                                />
                               </td>
                               <td className="px-3 py-2.5">
                                 {entry.requiresAssistant === '0' ? (
                                   <span className="text-[11px] text-slate-400">Không dùng Trợ giảng</span>
                                 ) : (
-                                  <select
+                                  <SearchableSelect
                                     value={entry.assistantId}
-                                    onChange={(e) =>
+                                    onChange={(val) =>
                                       setBulkAssignByClass({
                                         ...bulkAssignByClass,
-                                        [String(cls.id)]: { ...entry, assistantId: e.target.value },
+                                        [String(cls.id)]: { ...entry, assistantId: val },
                                       })
                                     }
-                                    className="w-full min-w-[160px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
-                                  >
-                                    <option value="__skip__">-- Giữ nguyên Trợ giảng --</option>
-                                    <option value="">-- Bỏ Trợ giảng lớp này --</option>
-                                    {activeAssistants.map((t) => (
-                                      <option key={t.id} value={t.id}>
-                                        {t.full_name}
-                                      </option>
-                                    ))}
-                                  </select>
+                                    options={[
+                                      { value: '__skip__', label: '-- Giữ nguyên Trợ giảng --' },
+                                      { value: '', label: '-- Bỏ Trợ giảng lớp này --' },
+                                      ...activeAssistants.map((t) => ({
+                                        value: String(t.id),
+                                        label: t.full_name,
+                                        searchText: `${t.full_name} ${t.nationality || ''}`,
+                                      })),
+                                    ]}
+                                    searchPlaceholder="Tìm TG..."
+                                    className="w-full min-w-[160px] text-xs"
+                                    menuMinWidth={210}
+                                  />
                                 )}
                               </td>
                             </tr>
@@ -2461,34 +2786,43 @@ export function TimetablePage({
                         ? 'Trợ giảng dạy thay (được tính lương giờ dạy cho tiết này)'
                         : 'Giáo viên dạy thay (được tính lương giờ dạy cho tiết này)'}
                     </label>
-                    <select
+                    <SearchableSelect
                       value={absSubTeacherId}
-                      onChange={(e) => setAbsSubTeacherId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                    >
-                      <option value="">
-                        {absRoleType === 'assistant'
+                      onChange={setAbsSubTeacherId}
+                      options={[
+                        {
+                          value: '',
+                          label:
+                            absRoleType === 'assistant'
+                              ? '-- Chưa chọn Trợ giảng dạy thay --'
+                              : '-- Chưa chọn GV dạy thay (cảnh báo thiếu GV) --',
+                        },
+                        ...allActiveStaff
+                          .filter((t) =>
+                            absRoleType === 'assistant'
+                              ? t.id !== absenceSlot.assistant_id && t.id !== absenceSlot.teacher_id
+                              : t.id !== absenceSlot.teacher_id && t.id !== absenceSlot.assistant_id
+                          )
+                          .sort((a, b) => {
+                            const targetType = absRoleType === 'assistant' ? 'assistant' : 'main';
+                            const aMatch = (a.teacher_type ?? 'main') === targetType ? 0 : 1;
+                            const bMatch = (b.teacher_type ?? 'main') === targetType ? 0 : 1;
+                            return aMatch - bMatch;
+                          })
+                          .map((t) => ({
+                            value: String(t.id),
+                            label: `${t.full_name} (${t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'}) · ${t.hourly_rate.toLocaleString('vi-VN')} đ/giờ`,
+                            searchText: `${t.full_name} ${t.teacher_type === 'assistant' ? 'tro giang ta' : 'gvnn giao vien'} ${t.nationality || ''}`,
+                          })),
+                      ]}
+                      placeholder={
+                        absRoleType === 'assistant'
                           ? '-- Chưa chọn Trợ giảng dạy thay --'
-                          : '-- Chưa chọn GV dạy thay (cảnh báo thiếu GV) --'}
-                      </option>
-                      {allActiveStaff
-                        .filter((t) =>
-                          absRoleType === 'assistant'
-                            ? t.id !== absenceSlot.assistant_id && t.id !== absenceSlot.teacher_id
-                            : t.id !== absenceSlot.teacher_id && t.id !== absenceSlot.assistant_id
-                        )
-                        .sort((a, b) => {
-                          const targetType = absRoleType === 'assistant' ? 'assistant' : 'main';
-                          const aMatch = (a.teacher_type ?? 'main') === targetType ? 0 : 1;
-                          const bMatch = (b.teacher_type ?? 'main') === targetType ? 0 : 1;
-                          return aMatch - bMatch;
-                        })
-                        .map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.full_name} ({t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'}) · {t.hourly_rate.toLocaleString('vi-VN')} đ/giờ
-                          </option>
-                        ))}
-                    </select>
+                          : '-- Chưa chọn GV dạy thay --'
+                      }
+                      searchPlaceholder="Gõ tên người dạy thay..."
+                      className="w-full"
+                    />
                   </div>
                 </>
               )}
@@ -2524,6 +2858,126 @@ export function TimetablePage({
                 >
                   {absSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {absIsAbsent ? 'Lưu báo nghỉ & dạy thay' : 'Khôi phục dạy lại'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Cancel Slot & Notes Modal */}
+      {cancelNoteSlot && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg ${
+                    cnIsCancelled ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'
+                  }`}
+                >
+                  {cnIsCancelled ? <Ban className="h-4 w-4" /> : <StickyNote className="h-4 w-4" />}
+                </span>
+                <div>
+                  <h3 className="font-display text-base font-bold text-slate-900">
+                    Hủy lịch &amp; Ghi chú tiết học
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Quản lý trạng thái hủy tiết (0 đ) và ghi chú chi tiết
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelNoteSlot(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCancelNote} className="p-5 space-y-4">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
+                <div className="font-semibold text-slate-900">
+                  Lớp {cancelNoteSlot.class_name} · {cancelNoteSlot.period_name} ({cancelNoteSlot.subject || 'Chưa rõ môn'})
+                </div>
+                <div className="font-mono-num">
+                  Ngày {cancelNoteSlot.slot_date} · {cancelNoteSlot.start_time}–{cancelNoteSlot.end_time}
+                </div>
+                {(cancelNoteSlot.teacher_name || cancelNoteSlot.assistant_name) && (
+                  <div className="text-[11px] text-slate-600">
+                    {cancelNoteSlot.teacher_name ? `GV: ${cancelNoteSlot.teacher_name}` : ''}
+                    {cancelNoteSlot.teacher_name && cancelNoteSlot.assistant_name ? ' · ' : ''}
+                    {cancelNoteSlot.assistant_name ? `TG: ${cancelNoteSlot.assistant_name}` : ''}
+                  </div>
+                )}
+              </div>
+
+              {cnError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {cnError}
+                </div>
+              )}
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-950">
+                <input
+                  type="checkbox"
+                  checked={cnIsCancelled}
+                  onChange={(e) => setCnIsCancelled(e.target.checked)}
+                  className="mt-0.5 rounded border-rose-300 text-rose-700"
+                />
+                <span>
+                  <strong>Hủy lịch tiết học này (không tính lương 0 đ)</strong>
+                  <span className="mt-0.5 block text-rose-800">
+                    Khi đánh dấu hủy, tiết học sẽ được gạch ngang trên TKB và không tính tiền giờ cho GV/Trợ giảng. Bỏ chọn để khôi phục lịch dạy.
+                  </span>
+                </span>
+              </label>
+
+              {cnIsCancelled && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Lý do hủy lịch
+                  </label>
+                  <input
+                    type="text"
+                    value={cnCancelReason}
+                    onChange={(e) => setCnCancelReason(e.target.value)}
+                    placeholder="VD: Nghỉ lễ, trường tổ chức ngoại khóa, mưa bão..."
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Ghi chú tiết học
+                </label>
+                <textarea
+                  rows={3}
+                  value={cnNotes}
+                  onChange={(e) => setCnNotes(e.target.value)}
+                  placeholder="Nhập ghi chú cần lưu ý cho tiết học này (vd: Dạy bù tuần sau, đổi phòng Lab, mang loa...)"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setCancelNoteSlot(null)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={cnSaving}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+                    cnIsCancelled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-700 hover:bg-teal-800'
+                  }`}
+                >
+                  {cnSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {cnIsCancelled ? 'Lưu hủy lịch & ghi chú' : 'Lưu ghi chú / khôi phục'}
                 </button>
               </div>
             </form>

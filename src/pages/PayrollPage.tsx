@@ -8,6 +8,7 @@ import {
   Save,
 } from 'lucide-react';
 import { apiFetch, formatVnd, getTodayIso } from '../lib/api';
+import { SearchableSelect } from '../components/SearchableSelect';
 import type { PayrollRow, UserRole } from '../types';
 
 interface PayrollPageProps {
@@ -411,17 +412,17 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
 
             <div className="max-w-sm">
               <label className="mb-1 block text-xs font-semibold text-slate-600">Giáo viên / Trợ giảng</label>
-              <select
-                value={slipRow?.teacherId || ''}
-                onChange={(e) => setSelectedTeacherId(Number(e.target.value))}
+              <SearchableSelect
+                value={slipRow ? String(slipRow.teacherId) : ''}
+                onChange={(val) => setSelectedTeacherId(Number(val))}
+                searchPlaceholder="Gõ tên giáo viên / trợ giảng..."
+                menuMinWidth={280}
+                options={rows.map((r) => ({
+                  value: String(r.teacherId),
+                  label: `${r.fullName} — ${r.teacherType === 'assistant' ? 'Trợ giảng (TA)' : 'GV chính (GVNN)'}`,
+                }))}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
-              >
-                {rows.map((r) => (
-                  <option key={r.teacherId} value={r.teacherId}>
-                    {r.fullName} — {r.teacherType === 'assistant' ? 'Trợ giảng (TA)' : 'GV chính (GVNN)'}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
           </div>
 

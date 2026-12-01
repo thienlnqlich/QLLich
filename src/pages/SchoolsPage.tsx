@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   Building2,
   ExternalLink,
+  FileSpreadsheet,
   FileUp,
   Loader2,
   MapPin,
@@ -26,6 +27,7 @@ interface SchoolsPageProps {
   onRemoveSchools?: (ids: number[]) => void;
   onRemoveClasses?: (ids: number[]) => void;
   onOpenPdfImport: () => void;
+  onOpenSchoolSchedule?: (schoolId: number) => void;
 }
 
 export function SchoolsPage({
@@ -38,6 +40,7 @@ export function SchoolsPage({
   onRemoveSchools,
   onRemoveClasses,
   onOpenPdfImport,
+  onOpenSchoolSchedule,
 }: SchoolsPageProps) {
   const canEditSchools = userRole === 'admin' || userRole === 'hr_manager';
   const canDeleteSchool = userRole === 'admin';
@@ -411,16 +414,28 @@ export function SchoolsPage({
                         </div>
                       </div>
                     </div>
-                    {canEditSchools && (
-                      <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      {onOpenSchoolSchedule && (
                         <button
                           type="button"
-                          onClick={() => openEditSchool(s)}
-                          title="Chỉnh sửa trường"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          onClick={() => onOpenSchoolSchedule(s.id)}
+                          title="Xem lịch chi tiết & Xuất Excel của trường này"
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                         >
-                          <Pencil className="h-4 w-4" />
+                          <FileSpreadsheet className="h-3.5 w-3.5" />
+                          Lịch Excel
                         </button>
+                      )}
+                      {canEditSchools && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditSchool(s)}
+                            title="Chỉnh sửa trường"
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
                         {canDeleteSchool && (
                           confirmDeleteSchoolId === s.id ? (
                             <div className="flex items-center gap-1">
@@ -450,8 +465,9 @@ export function SchoolsPage({
                             </button>
                           )
                         )}
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-3 space-y-1 text-xs text-slate-600">
@@ -504,21 +520,33 @@ export function SchoolsPage({
                         : 'Chưa ghim tọa độ bản đồ'}
                     </p>
                   </div>
-                  {canDeleteClass && selectedActiveClassIds.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={bulkDeletingClasses}
-                      onClick={handleBulkDeleteClasses}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                    >
-                      {bulkDeletingClasses ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                      Xóa nhanh {selectedActiveClassIds.length} lớp
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenSchoolSchedule && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSchoolSchedule(activeSchool.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                        Lịch chi tiết &amp; Xuất Excel
+                      </button>
+                    )}
+                    {canDeleteClass && selectedActiveClassIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bulkDeletingClasses}
+                        onClick={handleBulkDeleteClasses}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {bulkDeletingClasses ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        Xóa nhanh {selectedActiveClassIds.length} lớp
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

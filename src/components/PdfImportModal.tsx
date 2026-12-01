@@ -10,6 +10,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { addDaysIso, apiFetch, getMondayOfWeek, getTodayIso } from '../lib/api';
+import { parseTimetablePdfLocally, preloadLocalPdfParser } from '../lib/localPdfParser';
+import { SearchableSelect } from './SearchableSelect';
 import type { ParsedPdfResult, School, Teacher } from '../types';
 
 interface PdfImportModalProps {
@@ -34,10 +36,17 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
   const [defaultTeacherId, setDefaultTeacherId] = useState<string>('');
   const [defaultAssistantId, setDefaultAssistantId] = useState<string>('');
   const [parsing, setParsing] = useState(false);
+  const [parseSource, setParseSource] = useState<'local' | 'ai' | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const [parsed, setParsed] = useState<ParsedPdfResult | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      preloadLocalPdfParser();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!parsing) return;
@@ -54,6 +63,21 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
   const mainTeachers = teachers.filter((t) => (t.teacher_type ?? 'main') !== 'assistant');
   const assistantTeachers = teachers.filter((t) => t.teacher_type === 'assistant');
 
+  const applyParsedPreview = (nextParsed: ParsedPdfResult, source: 'local' | 'ai') => {
+    if (nextParsed.effectiveMondayDate) {
+      setWeekStartDate(nextParsed.effectiveMondayDate);
+    }
+    if (!targetSchoolId && nextParsed.school?.name) {
+      const key = normalizeSchoolKey(nextParsed.school.name);
+      const found = schools.find((s) => normalizeSchoolKey(s.name) === key);
+      if (found) {
+        setTargetSchoolId(String(found.id));
+      }
+    }
+    setParseSource(source);
+    setParsed(nextParsed);
+  };
+
   const runParseFile = async (selectedFile: File, overrideMonday?: string) => {
     const isPdf =
       selectedFile.type === 'application/pdf' ||
@@ -65,31 +89,30 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
 
     setFile(selectedFile);
     setError('');
+    const effectiveMonday = overrideMonday || weekStartDate;
+
+    // 1. Instant zero-wait local browser parsing for digital PDFs
+    try {
+      const localOutcome = await parseTimetablePdfLocally(selectedFile, effectiveMonday);
+      if (!localOutcome.needsAiFallback && localOutcome.parsed) {
+        applyParsedPreview(localOutcome.parsed, 'local');
+        return;
+      }
+    } catch {
+      // Fall back to server AI parser if local parsing fails unexpectedly
+    }
+
+    // 2. Fallback to AI only for scanned/image-only PDFs
     setParsing(true);
     try {
       const formData = new FormData();
       formData.append('file', selectedFile);
-      formData.append('weekStartDate', overrideMonday || weekStartDate);
+      formData.append('weekStartDate', effectiveMonday);
       const res = await apiFetch<{ parsed: ParsedPdfResult }>('/api/pdf/parse-timetable', {
         method: 'POST',
         body: formData,
       });
-
-      const nextParsed = res.parsed;
-      if (nextParsed.effectiveMondayDate) {
-        setWeekStartDate(nextParsed.effectiveMondayDate);
-      }
-
-      // Auto-match existing school if user hasn't locked a targetSchoolId
-      if (!targetSchoolId && nextParsed.school?.name) {
-        const key = normalizeSchoolKey(nextParsed.school.name);
-        const found = schools.find((s) => normalizeSchoolKey(s.name) === key);
-        if (found) {
-          setTargetSchoolId(String(found.id));
-        }
-      }
-
-      setParsed(nextParsed);
+      applyParsedPreview(res.parsed, 'ai');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể đọc file PDF.');
     } finally {
@@ -183,11 +206,11 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
               </h2>
               <span className="inline-flex items-center gap-1 rounded bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-700">
                 <Zap className="h-3 w-3" />
-                Tốc độ cao
+                Hiển thị tức thì
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Chọn hoặc kéo thả file PDF để AI trích xuất tự động trường, lớp và toàn bộ tiết dạy chỉ trong vài giây.
+              Chọn hoặc kéo thả file PDF để đọc &amp; hiển thị ngay lập tức trường, lớp và toàn bộ tiết dạy.
             </p>
           </div>
           <button
@@ -226,19 +249,22 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                     Trường đích (tùy chọn)
                   </label>
-                  <select
+                  <SearchableSelect
                     value={targetSchoolId}
-                    onChange={(e) => setTargetSchoolId(e.target.value)}
+                    onChange={setTargetSchoolId}
                     disabled={parsing}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-50"
-                  >
-                    <option value="">Tự động nhận diện / Tạo mới trường từ PDF</option>
-                    {schools.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                    searchPlaceholder="Tìm trường học..."
+                    menuMinWidth={260}
+                    options={[
+                      { value: '', label: 'Tự động nhận diện / Tạo mới trường từ PDF' },
+                      ...schools.map((s) => ({
+                        value: String(s.id),
+                        label: s.name,
+                        searchText: `${s.code || ''} ${s.address || ''}`,
+                      })),
+                    ]}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-50"
+                  />
                 </div>
               </div>
 
@@ -259,13 +285,13 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   <>
                     <Loader2 className="mb-3 h-10 w-10 animate-spin text-teal-600" />
                     <span className="text-sm font-semibold text-slate-900">
-                      Đang đọc nhanh file {file?.name}...{' '}
+                      PDF dạng ảnh scan — đang nhận diện {file?.name} bằng AI...{' '}
                       <span className="font-mono-num text-teal-700">
                         ({(elapsedMs / 1000).toFixed(1)}s)
                       </span>
                     </span>
                     <span className="mt-1 text-xs text-slate-500">
-                      Đang tách trường, lớp và căn cột Buổi sáng / Buổi chiều
+                      File PDF thông thường được đọc tức thì không cần chờ; riêng file ảnh scan cần AI đọc chữ
                     </span>
                   </>
                 ) : (
@@ -275,7 +301,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                       {file ? file.name : 'Kéo thả hoặc bấm để chọn file PDF thời khóa biểu'}
                     </span>
                     <span className="mt-1 text-xs text-slate-500">
-                      Tự động phân tích ngay khi chọn file · Hỗ trợ PDF tối đa 15MB
+                      Hiển thị kết quả ngay lập tức khi chọn file · Hỗ trợ mọi file PDF TKB
                     </span>
                   </>
                 )}
@@ -320,10 +346,13 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   <div className="flex items-center gap-2 text-sm font-semibold text-teal-900">
                     <CheckCircle2 className="h-4 w-4 text-teal-700" />
                     <span>
-                      Trích xuất xong
-                      {typeof parsed.parseMs === 'number'
-                        ? ` trong ${(parsed.parseMs / 1000).toFixed(2)}s`
-                        : ''}
+                      {parseSource === 'local'
+                        ? `Đọc tức thì trực tiếp từ PDF (${parsed.parseMs ?? 0}ms)`
+                        : `Trích xuất xong${
+                            typeof parsed.parseMs === 'number'
+                              ? ` trong ${(parsed.parseMs / 1000).toFixed(2)}s`
+                              : ''
+                          }`}
                       {' · '}
                       {parsed.classes.length} lớp · {parsed.slots.length} tiết
                     </span>
@@ -340,18 +369,21 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       Trường nhận TKB
                     </label>
-                    <select
+                    <SearchableSelect
                       value={targetSchoolId}
-                      onChange={(e) => setTargetSchoolId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm"
-                    >
-                      <option value="">Tạo mới / Khớp theo tên bên phải</option>
-                      {schools.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setTargetSchoolId}
+                      searchPlaceholder="Tìm trường học..."
+                      menuMinWidth={240}
+                      options={[
+                        { value: '', label: 'Tạo mới / Khớp theo tên bên phải' },
+                        ...schools.map((s) => ({
+                          value: String(s.id),
+                          label: s.name,
+                          searchText: `${s.code || ''} ${s.address || ''}`,
+                        })),
+                      ]}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900"
+                    />
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -404,35 +436,40 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                     <label className="mb-1 block text-xs font-medium text-slate-700">
                       Gán nhanh GV chính mặc định (cho các tiết chưa ghi tên GV)
                     </label>
-                    <select
+                    <SearchableSelect
                       value={defaultTeacherId}
-                      onChange={(e) => setDefaultTeacherId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm"
-                    >
-                      <option value="">-- Chưa gán (gán sau ở màn hình TKB) --</option>
-                      {mainTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.full_name} ({t.nationality})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setDefaultTeacherId}
+                      searchPlaceholder="Tìm giáo viên chính..."
+                      menuMinWidth={260}
+                      options={[
+                        { value: '', label: '-- Chưa gán (gán sau ở màn hình TKB) --' },
+                        ...mainTeachers.map((t) => ({
+                          value: String(t.id),
+                          label: `${t.full_name} (${t.nationality})`,
+                        })),
+                      ]}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900"
+                    />
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">
                       Gán nhanh Trợ giảng mặc định (áp dụng cho lớp có trợ giảng)
                     </label>
-                    <select
+                    <SearchableSelect
                       value={defaultAssistantId}
-                      onChange={(e) => setDefaultAssistantId(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm"
-                    >
-                      <option value="">-- Chưa gán --</option>
-                      {assistantTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.full_name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setDefaultAssistantId}
+                      searchPlaceholder="Tìm trợ giảng..."
+                      menuMinWidth={260}
+                      options={[
+                        { value: '', label: '-- Chưa gán --' },
+                        ...assistantTeachers.map((t) => ({
+                          value: String(t.id),
+                          label: t.full_name,
+                          searchText: t.nationality || '',
+                        })),
+                      ]}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900"
+                    />
                   </div>
                 </div>
 
@@ -576,6 +613,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                   type="button"
                   onClick={() => {
                     setParsed(null);
+                    setParseSource(null);
                     setFile(null);
                   }}
                   className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"

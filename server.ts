@@ -84,7 +84,7 @@ async function checkTeacherOverlap(
        OR (ts.substitute_teacher_id = ? AND COALESCE(ts.is_teacher_absent, 0) = 1)
        OR (ts.assistant_id = ? AND COALESCE(ts.requires_assistant, 1) = 1 AND COALESCE(ts.is_assistant_absent, 0) = 0)
        OR (ts.substitute_assistant_id = ? AND COALESCE(ts.requires_assistant, 1) = 1 AND COALESCE(ts.is_assistant_absent, 0) = 1)
-     ) AND ts.slot_date = ?`,
+     ) AND ts.slot_date = ? AND COALESCE(ts.is_cancelled, 0) = 0`,
     [teacherId, teacherId, teacherId, teacherId, slotDate]
   );
 
@@ -349,6 +349,7 @@ app.use('/api', async (_req, _res, next) => {
          JOIN schools s ON s.id = ts.school_id
          JOIN classes c ON c.id = ts.class_id
          WHERE ts.slot_date = ?
+           AND COALESCE(ts.is_cancelled, 0) = 0
            AND (
              ts.teacher_id IS NULL
              OR (COALESCE(ts.is_teacher_absent, 0) = 1 AND ts.substitute_teacher_id IS NULL)
@@ -936,7 +937,7 @@ app.use('/api', async (_req, _res, next) => {
 
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const rowsRes = await execQuery(
-      `SELECT ts.*, s.name AS school_name, c.name AS class_name,
+      `SELECT ts.*, s.name AS school_name, s.address AS school_address, c.name AS class_name,
               t.full_name AS teacher_name, t.nationality AS teacher_nationality, t.hourly_rate AS teacher_hourly_rate,
               sub.full_name AS substitute_teacher_name, sub.nationality AS substitute_teacher_nationality, sub.hourly_rate AS substitute_teacher_hourly_rate,
               ta.full_name AS assistant_name, ta.nationality AS assistant_nationality, ta.hourly_rate AS assistant_hourly_rate,
@@ -949,7 +950,7 @@ app.use('/api', async (_req, _res, next) => {
        LEFT JOIN teachers ta ON ta.id = ts.assistant_id
        LEFT JOIN teachers sub_ta ON sub_ta.id = ts.substitute_assistant_id
        ${whereSql}
-       ORDER BY ts.slot_date ASC, ts.start_time ASC`,
+       ORDER BY ts.slot_date ASC, ts.start_time ASC, s.name ASC, c.name ASC`,
       args
     );
 
@@ -1160,7 +1161,7 @@ app.use('/api', async (_req, _res, next) => {
              OR (ts.substitute_teacher_id = ? AND COALESCE(ts.is_teacher_absent, 0) = 1)
              OR (ts.assistant_id = ? AND COALESCE(ts.requires_assistant, 1) = 1 AND COALESCE(ts.is_assistant_absent, 0) = 0)
              OR (ts.substitute_assistant_id = ? AND COALESCE(ts.requires_assistant, 1) = 1 AND COALESCE(ts.is_assistant_absent, 0) = 1)
-           ) AND ts.slot_date = ?`,
+           ) AND ts.slot_date = ? AND COALESCE(ts.is_cancelled, 0) = 0`,
           [personId, personId, personId, personId, a.slotDate]
         );
         for (const r of dbSlotsRes.rows) {
@@ -1495,8 +1496,60 @@ app.use('/api', async (_req, _res, next) => {
       [absentFlag ? 1 : 0, reason, absentFlag ? subPersonId : null, id]
     );
 
-    await runDailyAlertChecks().catch(() => {});
+    void runDailyAlertChecks().catch(() => {});
     res.json({ ok: true, updatedCount: 1, conflicts: [] });
+  });
+
+  app.put('/api/timetable/:id/cancel', requireAuth, requireRole(['admin', 'hr_manager', 'hr_staff']), async (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    const { isCancelled, cancelReason } = req.body ?? {};
+    const existingRes = await execQuery('SELECT * FROM timetable_slots WHERE id = ?', [id]);
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy tiết học.' });
+      return;
+    }
+
+    const cancelFlag = Boolean(isCancelled);
+    const reason = cancelFlag ? String(cancelReason || '').trim() : '';
+
+    if (!cancelFlag) {
+      const dateStr = String(existing.slot_date);
+      const sTime = String(existing.start_time);
+      const eTime = String(existing.end_time);
+      const activeMainId =
+        Number(existing.is_teacher_absent || 0) === 1
+          ? (existing.substitute_teacher_id ? Number(existing.substitute_teacher_id) : null)
+          : (existing.teacher_id ? Number(existing.teacher_id) : null);
+      const reqAsst = Number(existing.requires_assistant ?? 1) === 1;
+      const activeAsstId = reqAsst
+        ? (Number(existing.is_assistant_absent || 0) === 1
+            ? (existing.substitute_assistant_id ? Number(existing.substitute_assistant_id) : null)
+            : (existing.assistant_id ? Number(existing.assistant_id) : null))
+        : null;
+
+      if (activeMainId) {
+        const conflict = await checkTeacherOverlap(activeMainId, dateStr, sTime, eTime, id);
+        if (conflict) {
+          res.status(409).json({ error: conflict });
+          return;
+        }
+      }
+      if (activeAsstId) {
+        const conflict = await checkTeacherOverlap(activeAsstId, dateStr, sTime, eTime, id);
+        if (conflict) {
+          res.status(409).json({ error: conflict });
+          return;
+        }
+      }
+    }
+
+    await execQuery(
+      `UPDATE timetable_slots SET is_cancelled = ?, cancel_reason = ? WHERE id = ?`,
+      [cancelFlag ? 1 : 0, reason, id]
+    );
+    void runDailyAlertChecks().catch(() => {});
+    res.json({ ok: true, isCancelled: cancelFlag ? 1 : 0, cancelReason: reason });
   });
 
   app.put('/api/timetable/:id', requireAuth, requireRole(['admin', 'hr_manager', 'hr_staff']), async (req: AuthedRequest, res: Response) => {
@@ -1855,7 +1908,7 @@ app.use('/api', async (_req, _res, next) => {
           ? execQuery(
               `SELECT slot_date, start_time, end_time, teacher_id, substitute_teacher_id, assistant_id, substitute_assistant_id, requires_assistant, is_teacher_absent, is_assistant_absent
                FROM timetable_slots
-               WHERE slot_date IN (${uniqueDates.map(() => '?').join(', ')})`,
+               WHERE COALESCE(is_cancelled, 0) = 0 AND slot_date IN (${uniqueDates.map(() => '?').join(', ')})`,
               uniqueDates
             )
           : Promise.resolve({ rows: [] }),
@@ -2055,7 +2108,8 @@ app.use('/api', async (_req, _res, next) => {
        LEFT JOIN teachers sub ON sub.id = ts.substitute_teacher_id
        LEFT JOIN teachers ta ON ta.id = ts.assistant_id
        LEFT JOIN teachers sub_ta ON sub_ta.id = ts.substitute_assistant_id
-       WHERE (ts.teacher_id IS NOT NULL OR ts.substitute_teacher_id IS NOT NULL OR ts.assistant_id IS NOT NULL OR ts.substitute_assistant_id IS NOT NULL)
+       WHERE COALESCE(ts.is_cancelled, 0) = 0
+         AND (ts.teacher_id IS NOT NULL OR ts.substitute_teacher_id IS NOT NULL OR ts.assistant_id IS NOT NULL OR ts.substitute_assistant_id IS NOT NULL)
          AND ts.slot_date >= ? AND ts.slot_date <= ?
        ORDER BY ts.slot_date ASC, ts.start_time ASC`,
       [startDate, endDate]

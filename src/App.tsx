@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, getRoleLabel, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import { preloadLocalPdfParser } from './lib/localPdfParser';
 import { LoginView } from './components/LoginView';
 import { PdfImportModal } from './components/PdfImportModal';
 import { DashboardPage } from './pages/DashboardPage';
@@ -50,6 +51,11 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState('');
 
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const [timetableFocus, setTimetableFocus] = useState<{
+    schoolId?: number;
+    viewMode?: 'grid' | 'detailed';
+    nonce: number;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
@@ -93,6 +99,7 @@ export default function App() {
   useEffect(() => {
     if (user) {
       refreshAllData();
+      preloadLocalPdfParser();
     }
   }, [user, refreshAllData]);
 
@@ -376,6 +383,10 @@ export default function App() {
                 });
               }}
               onOpenPdfImport={() => setPdfModalOpen(true)}
+              onOpenSchoolSchedule={(schoolId) => {
+                setTimetableFocus({ schoolId, viewMode: 'detailed', nonce: Date.now() });
+                setActiveTab('timetable');
+              }}
             />
           )}
 
@@ -407,6 +418,7 @@ export default function App() {
               schools={schools}
               classes={classes}
               teachers={teachers}
+              focusRequest={timetableFocus}
               onRefreshGlobal={refreshAllData}
               onOpenPdfImport={() => setPdfModalOpen(true)}
             />
