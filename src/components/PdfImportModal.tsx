@@ -15,6 +15,7 @@ import {
   ChevronRight,
   CalendarDays,
   List,
+  Pencil,
 } from 'lucide-react';
 import { addDaysIso, apiFetch, getMondayOfWeek, getTodayIso } from '../lib/api';
 import {
@@ -39,6 +40,25 @@ type ImportFileKind = 'pdf' | 'word' | 'excel' | 'image';
 type ParseSource = 'local_pdf' | 'local_word' | 'local_excel' | 'ai_pdf' | 'ai_image';
 
 const DAY_NAMES = ['', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+
+const DEFAULT_GRID_PERIOD_TIMES: Record<'morning' | 'afternoon', Record<number, { start: string; end: string }>> = {
+  morning: {
+    1: { start: '07:15', end: '08:00' },
+    2: { start: '08:05', end: '08:50' },
+    3: { start: '09:05', end: '09:50' },
+    4: { start: '09:55', end: '10:40' },
+    5: { start: '10:45', end: '11:30' },
+    6: { start: '11:35', end: '12:15' },
+  },
+  afternoon: {
+    1: { start: '13:30', end: '14:15' },
+    2: { start: '14:20', end: '15:05' },
+    3: { start: '15:20', end: '16:05' },
+    4: { start: '16:10', end: '16:55' },
+    5: { start: '17:00', end: '17:45' },
+    6: { start: '17:50', end: '18:30' },
+  },
+};
 
 function normalizeSchoolKey(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -275,6 +295,10 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
   const [error, setError] = useState('');
   const [parsed, setParsed] = useState<ParsedPdfResult | null>(null);
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
+  const [editingGridSlot, setEditingGridSlot] = useState<{
+    idx: number | null;
+    draft: ParsedPdfResult['slots'][number];
+  } | null>(null);
 
   // Pagination: 1 subject / week per page
   const [paginationMode, setPaginationMode] = useState<'paged' | 'all'>('paged');
@@ -455,6 +479,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     setSelectedSubjects(
       Array.from(subjMap.values()).sort((a, b) => a.localeCompare(b, 'vi'))
     );
+    setEditingGridSlot(null);
     setCurrentPageIdx(0);
     setPaginationMode('paged');
     setPreviewLayout('grid');
@@ -905,6 +930,61 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
     setParsed({ ...parsed, slots: parsed.slots.filter((_, i) => i !== idx) });
   };
 
+  const openCreateSlotInGridCell = (
+    sessionKey: 'morning' | 'afternoon',
+    pNum: number,
+    dow: number,
+    weekMon: string
+  ) => {
+    const defaults = DEFAULT_GRID_PERIOD_TIMES[sessionKey][pNum] ?? DEFAULT_GRID_PERIOD_TIMES[sessionKey][1];
+    const targetSubj =
+      activePage?.subject || selectedSubjects[0] || uniqueSubjects[0] || subjectInfos[0]?.name || 'IC3';
+    setEditingGridSlot({
+      idx: null,
+      draft: {
+        className: activeClasses[0]?.name || parsed?.classes[0]?.name || '1A1',
+        dayOfWeek: dow,
+        slotDate: addDaysIso(weekMon, dow - 1),
+        periodName: `${sessionKey === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${pNum}`,
+        startTime: defaults.start,
+        endTime: defaults.end,
+        subject: targetSubj,
+        teacherName: '',
+        room: '',
+      },
+    });
+  };
+
+  const handleSaveGridSlot = () => {
+    if (!parsed || !editingGridSlot) return;
+    const cleanedClass = editingGridSlot.draft.className.trim();
+    const cleanedSubject = editingGridSlot.draft.subject.trim() || 'Chưa rõ môn';
+    if (!cleanedClass) return;
+
+    const normalizedDraft: ParsedPdfResult['slots'][number] = {
+      ...editingGridSlot.draft,
+      className: cleanedClass,
+      subject: cleanedSubject,
+      teacherName: editingGridSlot.draft.teacherName.trim(),
+      room: editingGridSlot.draft.room.trim(),
+    };
+
+    const subjKey = normalizeSubjectKey(cleanedSubject);
+    if (!selectedSubjectKeySet.has(subjKey)) {
+      setSelectedSubjects((prev) => [...prev, cleanedSubject]);
+    }
+
+    const nextSlots = [...parsed.slots];
+    if (editingGridSlot.idx === null) {
+      nextSlots.push(normalizedDraft);
+    } else if (editingGridSlot.idx >= 0 && editingGridSlot.idx < nextSlots.length) {
+      nextSlots[editingGridSlot.idx] = normalizedDraft;
+    }
+
+    setParsed({ ...parsed, slots: nextSlots });
+    setEditingGridSlot(null);
+  };
+
   const matchedTargetSchool = targetSchoolId
     ? schools.find((s) => String(s.id) === targetSchoolId) || null
     : null;
@@ -951,13 +1031,15 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
         ...sessionSlots.map(({ slot }) => parseSlotSessionAndPeriod(slot.periodName, slot.startTime).periodNum)
       );
       const periodNums = Array.from({ length: Math.min(6, maxPeriod) }, (_, i) => i + 1);
-      const weekMon = activePage?.weekMonday || weekStartDate;
+      const weekMon = activePage?.weekMonday || uniqueWeeks[0] || weekStartDate;
 
       return (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
             <span className="text-xs font-bold uppercase tracking-wide text-slate-800">{title}</span>
-            <span className="text-[11px] text-slate-500">{sessionSlots.length} tiết</span>
+            <span className="text-[11px] text-slate-500">
+              {sessionSlots.length} tiết · bấm vào tiết để sửa hoặc bấm + để thêm
+            </span>
           </div>
           <div className="overflow-x-auto rounded-lg border border-slate-300">
             <table className="w-full min-w-[680px] table-fixed border-collapse bg-white text-xs">
@@ -992,27 +1074,70 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                       return (
                         <td
                           key={d.dow}
-                          className="border-r last:border-r-0 border-slate-200 px-1.5 py-1.5 text-center align-middle"
+                          className="group/cell relative border-r last:border-r-0 border-slate-200 px-1.5 py-1.5 text-center align-middle"
                         >
                           {items.length === 0 ? (
-                            <span className="text-slate-200">—</span>
+                            <button
+                              type="button"
+                              onClick={() => openCreateSlotInGridCell(sessionKey, pNum, d.dow, weekMon)}
+                              title={`Thêm tiết vào ${sessionKey === 'afternoon' ? 'Chiều' : 'Sáng'} Tiết ${pNum} (${d.label})`}
+                              className="flex h-10 w-full items-center justify-center rounded border border-transparent text-slate-200 transition-colors hover:border-dashed hover:border-teal-400 hover:bg-teal-50/40 hover:text-teal-700"
+                            >
+                              <span className="group-hover/cell:hidden">—</span>
+                              <Plus className="hidden h-3.5 w-3.5 group-hover/cell:inline-block" />
+                            </button>
                           ) : (
                             <div className="space-y-1">
                               {items.map(({ slot, idx }) => (
                                 <div
                                   key={idx}
-                                  className="rounded border border-teal-200/80 bg-teal-50/40 px-1.5 py-1"
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => setEditingGridSlot({ idx, draft: { ...slot } })}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setEditingGridSlot({ idx, draft: { ...slot } });
+                                    }
+                                  }}
+                                  title="Bấm để chỉnh sửa chi tiết tiết này"
+                                  className="group/card relative cursor-pointer rounded border border-teal-200/80 bg-teal-50/40 px-1.5 py-1 text-center transition-colors hover:border-teal-500 hover:bg-teal-50"
                                 >
-                                  <div className="font-semibold text-slate-900">
-                                    {slot.className}
-                                    {paginationMode === 'all' && slot.subject ? ` · ${slot.subject}` : ''}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      removeSlot(idx);
+                                    }}
+                                    title="Xóa nhanh tiết này"
+                                    aria-label="Xóa nhanh tiết này"
+                                    className="absolute right-0.5 top-0.5 hidden rounded p-0.5 text-slate-400 hover:bg-red-100 hover:text-red-600 group-hover/card:inline-flex"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                  <div className="flex items-center justify-center gap-1 pr-3 font-semibold text-slate-900">
+                                    <span className="truncate">
+                                      {slot.className}
+                                      {paginationMode === 'all' && slot.subject ? ` · ${slot.subject}` : ''}
+                                    </span>
+                                    <Pencil className="hidden h-2.5 w-2.5 shrink-0 text-teal-600 group-hover/card:inline-block" />
                                   </div>
                                   <div className="font-mono-num text-[10px] text-slate-500">
                                     {slot.startTime}–{slot.endTime}
                                     {slot.teacherName ? ` · ${slot.teacherName}` : ''}
+                                    {slot.room ? ` · ${slot.room}` : ''}
                                   </div>
                                 </div>
                               ))}
+                              <button
+                                type="button"
+                                onClick={() => openCreateSlotInGridCell(sessionKey, pNum, d.dow, weekMon)}
+                                title={`Thêm tiết nữa vào ${sessionKey === 'afternoon' ? 'Chiều' : 'Sáng'} Tiết ${pNum} (${d.label})`}
+                                className="hidden w-full items-center justify-center gap-0.5 rounded border border-dashed border-slate-200 py-0.5 text-[10px] font-medium text-slate-400 hover:border-teal-400 hover:text-teal-700 group-hover/cell:inline-flex"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                                Thêm
+                              </button>
                             </div>
                           )}
                         </td>
@@ -1467,6 +1592,10 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                           subjectInfos[0]?.name ||
                           'IC3';
                         const targetMon = activePage?.weekMonday || weekStartDate;
+                        if (previewLayout === 'grid') {
+                          openCreateSlotInGridCell('morning', 1, 1, targetMon);
+                          return;
+                        }
                         const targetKey = normalizeSubjectKey(targetSubj);
                         if (!selectedSubjectKeySet.has(targetKey)) {
                           setSelectedSubjects((prev) => [...prev, targetSubj]);
@@ -1488,12 +1617,11 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                             },
                           ],
                         });
-                        setPreviewLayout('table');
                       }}
                       className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Thêm dòng
+                      {previewLayout === 'grid' ? 'Thêm tiết' : 'Thêm dòng'}
                     </button>
                   </div>
                 </div>
@@ -1627,6 +1755,7 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
                         URL.revokeObjectURL(imagePreviewUrl);
                         setImagePreviewUrl('');
                       }
+                      setEditingGridSlot(null);
                       setCurrentPageIdx(0);
                     }}
                     className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -1668,6 +1797,303 @@ export function PdfImportModal({ open, schools, teachers, onClose, onSuccess }: 
           )}
         </div>
       </div>
+
+      {/* Inline Slot Editor Modal triggered directly from Lưới TKB */}
+      {editingGridSlot && (
+        <div
+          onClick={() => setEditingGridSlot(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setEditingGridSlot(null);
+            }
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-teal-700" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {editingGridSlot.idx === null ? 'Thêm tiết học mới trên lưới' : 'Chỉnh sửa chi tiết tiết học'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingGridSlot(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveGridSlot();
+              }}
+              className="space-y-3 p-4 text-xs"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Lớp học *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingGridSlot.draft.className}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, className: e.target.value },
+                      })
+                    }
+                    placeholder="vd: 6T1, 1/1, 3.5..."
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Môn học *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingGridSlot.draft.subject}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, subject: e.target.value },
+                      })
+                    }
+                    placeholder="vd: IC3, Tiếng Anh..."
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Thứ</label>
+                  <select
+                    value={editingGridSlot.draft.dayOfWeek}
+                    onChange={(e) => {
+                      const nextDow = Number(e.target.value) || 1;
+                      const currMon = /^\d{4}-\d{2}-\d{2}$/.test(editingGridSlot.draft.slotDate)
+                        ? getMondayOfWeek(editingGridSlot.draft.slotDate)
+                        : activePage?.weekMonday || weekStartDate;
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: {
+                          ...editingGridSlot.draft,
+                          dayOfWeek: nextDow,
+                          slotDate: addDaysIso(currMon, nextDow - 1),
+                        },
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                      <option key={d} value={d}>
+                        {DAY_NAMES[d]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Ngày học</label>
+                  <input
+                    type="date"
+                    value={editingGridSlot.draft.slotDate}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      let nextDow = editingGridSlot.draft.dayOfWeek;
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                        const [y, m, d] = val.split('-').map(Number);
+                        const jsDay = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+                        nextDow = jsDay === 0 ? 7 : jsDay;
+                      }
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: {
+                          ...editingGridSlot.draft,
+                          slotDate: val,
+                          dayOfWeek: nextDow,
+                        },
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm font-mono-num text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const meta = parseSlotSessionAndPeriod(
+                  editingGridSlot.draft.periodName,
+                  editingGridSlot.draft.startTime
+                );
+                return (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block font-semibold text-slate-700">Buổi</label>
+                      <select
+                        value={meta.session}
+                        onChange={(e) => {
+                          const nextSess = e.target.value as 'morning' | 'afternoon';
+                          const pNum = Math.min(6, Math.max(1, meta.periodNum));
+                          const defT = DEFAULT_GRID_PERIOD_TIMES[nextSess][pNum];
+                          setEditingGridSlot({
+                            ...editingGridSlot,
+                            draft: {
+                              ...editingGridSlot.draft,
+                              periodName: `${nextSess === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${pNum}`,
+                              startTime: defT.start,
+                              endTime: defT.end,
+                            },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                      >
+                        <option value="morning">Buổi Sáng (S)</option>
+                        <option value="afternoon">Buổi Chiều (C)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-semibold text-slate-700">Tiết</label>
+                      <select
+                        value={meta.periodNum}
+                        onChange={(e) => {
+                          const nextP = Math.min(6, Math.max(1, Number(e.target.value) || 1));
+                          const defT = DEFAULT_GRID_PERIOD_TIMES[meta.session][nextP];
+                          setEditingGridSlot({
+                            ...editingGridSlot,
+                            draft: {
+                              ...editingGridSlot.draft,
+                              periodName: `${meta.session === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${nextP}`,
+                              startTime: defT.start,
+                              endTime: defT.end,
+                            },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                      >
+                        {[1, 2, 3, 4, 5, 6].map((n) => (
+                          <option key={n} value={n}>
+                            Tiết {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Giờ bắt đầu</label>
+                  <input
+                    type="time"
+                    value={editingGridSlot.draft.startTime}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, startTime: e.target.value },
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm font-mono-num text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Giờ kết thúc</label>
+                  <input
+                    type="time"
+                    value={editingGridSlot.draft.endTime}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, endTime: e.target.value },
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm font-mono-num text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Giáo viên</label>
+                  <input
+                    type="text"
+                    list="grid-slot-teacher-options"
+                    value={editingGridSlot.draft.teacherName}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, teacherName: e.target.value },
+                      })
+                    }
+                    placeholder={defaultTeacherId ? 'Theo GV mặc định' : 'Tên giáo viên...'}
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <datalist id="grid-slot-teacher-options">
+                    {mainTeachers.map((t) => (
+                      <option key={t.id} value={t.full_name} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Phòng / Ghi chú</label>
+                  <input
+                    type="text"
+                    value={editingGridSlot.draft.room}
+                    onChange={(e) =>
+                      setEditingGridSlot({
+                        ...editingGridSlot,
+                        draft: { ...editingGridSlot.draft, room: e.target.value },
+                      })
+                    }
+                    placeholder="vd: P.201..."
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+                <div>
+                  {editingGridSlot.idx !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        removeSlot(editingGridSlot.idx!);
+                        setEditingGridSlot(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Xóa tiết này
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingGridSlot(null)}
+                    className="rounded-lg border border-slate-200 px-3.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-teal-700 px-4 py-1.5 font-semibold text-white hover:bg-teal-800"
+                  >
+                    {editingGridSlot.idx === null ? 'Thêm tiết' : 'Lưu thay đổi'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
