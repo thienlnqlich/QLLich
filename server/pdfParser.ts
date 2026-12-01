@@ -101,6 +101,8 @@ interface AiGridRow {
 }
 
 interface AiGridBlock {
+  blockType?: string;
+  className?: string;
   subject?: string;
   teacherName?: string;
   weekMondayDate?: string;
@@ -286,6 +288,66 @@ function parseGridCellContent(
     className,
     subject: subject || 'English',
     teacherName: blockTeacher,
+    room,
+    startTime,
+    endTime,
+  };
+}
+
+function parseClassGridCellContent(
+  rawText: string,
+  blockTeacher: string
+): {
+  subject: string;
+  teacherName: string;
+  room: string;
+  startTime?: string;
+  endTime?: string;
+} | null {
+  const normalized = rawText.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (isNonTeachingCell(normalized)) return null;
+
+  const { startTime, endTime, cleaned: withoutTime } = extractTimeRange(normalized);
+  let work = withoutTime;
+  let room = '';
+  let teacherName = blockTeacher;
+
+  const roomMatch = work.match(/(?:\(|\[)?\b(?:P\.?|Phòng)\s*([A-Z0-9.-]+)\b(?:\)|\])?/i);
+  if (roomMatch) {
+    room = `P.${roomMatch[1]}`;
+    work = work.replace(roomMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Teacher in parentheses: "Toán (Thầy Hùng)"
+  const parenTeacherMatch = work.match(
+    /^(.+?)\s*\(((?:thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss|gv|giáo viên)\s+[^)]+)\)\s*$/i
+  );
+  if (parenTeacherMatch) {
+    work = parenTeacherMatch[1].trim();
+    teacherName = parenTeacherMatch[2].trim();
+  }
+
+  // Group/count note with digits: "IC3 (28 6T1&8 6T3)", "STEM (24 6T1&11 6T4)" -> keep clean subject "IC3"/"STEM"
+  const parenGroupMatch = work.match(/^(.+?)\s*\(([^)]*\d[^)]*)\)\s*$/);
+  if (parenGroupMatch && parenGroupMatch[1].trim().length >= 2) {
+    work = parenGroupMatch[1].trim();
+    if (!room) room = parenGroupMatch[2].trim();
+  }
+
+  const dashTeacherMatch = work.match(
+    /^(.+?)\s*[-–|:]\s*((?:thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss|gv)\s+.+)$/i
+  );
+  if (dashTeacherMatch) {
+    work = dashTeacherMatch[1].trim();
+    teacherName = dashTeacherMatch[2].trim();
+  }
+
+  const subject = work.replace(/\s+/g, ' ').trim();
+  if (!subject || isNonTeachingCell(subject)) return null;
+
+  return {
+    subject,
+    teacherName,
     room,
     startTime,
     endTime,
@@ -512,16 +574,21 @@ QUY TẮC BẮT BUỘC:
    - Thứ 6 (Thứ sáu): friS (Sáng/S), friC (Chiều/C)
    - Thứ 7 (Thứ bảy): satS (Sáng/S), satC (Chiều/C)
    - Chủ nhật (CN): sunS (Sáng/S), sunC (Chiều/C)
-4. CÁCH PHÂN BIỆT 2 DẠNG BẢNG:
+4. CÁCH PHÂN BIỆT 3 DẠNG BẢNG:
    - Dạng 2 (Bảng tổng hợp nhiều môn/GV, mỗi ngày chia 2 cột con SÁNG và CHIỀU):
-     Đặt tableSession="split", rowSession="". Dựa theo ĐƯỜNG KẺ DỌC từ trên xuống: ô dưới cột SÁNG/S ghi vào *S; ô dưới cột CHIỀU/C ghi vào *C.
+     Đặt blockType="subject", className="", tableSession="split", rowSession="". Dựa theo ĐƯỜNG KẺ DỌC từ trên xuống: ô dưới cột SÁNG/S ghi vào *S; ô dưới cột CHIỀU/C ghi vào *C.
      CHÚ Ý CỘT TRỐNG: Cột SÁNG hay bỏ trống còn cột CHIỀU có lớp — PHẢI đặt đúng vào monC / thuC và KHÔNG điền vào monS / thuS. Ô tô đen hoặc "HỌP" / "CHÀO CỜ" -> bỏ qua hoặc để "".
-   - Dạng 1 (Bảng mỗi ngày chỉ có 1 cột Thứ 2..Thứ 7, chia khối "Buổi sáng" / "Sáng (S)" và "Buổi chiều" / "Chiều (C)"):
+   - Dạng 1 (Bảng theo 1 môn/GV, mỗi ngày 1 cột Thứ 2..Thứ 7, chia khối "Buổi sáng" và "Buổi chiều"):
+     Đặt blockType="subject", className="".
      Bảng riêng Buổi Sáng -> tableSession="morning", ghi vào *S (rowSession="morning").
      Bảng riêng Buổi Chiều -> tableSession="afternoon", ghi vào *C (rowSession="afternoon").
      Cùng 1 bảng có cả Sáng (Tiết 1..5) và Chiều (Tiết 1..5) -> tableSession="split", hàng Sáng ghi rowSession="morning" vào *S, hàng Chiều ghi rowSession="afternoon" vào *C.
-5. GIỮ NGUYÊN NỘI DUNG Ô: Ví dụ "1.9", "3.8+3.7", "4.9+4.8/(5.8)", "1.10+1.11/2.9", "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN", "6/9 - IC3". Nhiều dòng trong 1 ô nối bằng 1 dấu cách.
-6. TÁCH GV & MÔN Ở CỘT TRÁI:
+   - Dạng 3 (Thời khóa biểu theo TỪNG LỚP — ví dụ "THỜI KHÓA BIỂU LỚP 6T1", "THỜI KHÓA BIỂU LỚP 6T2"...):
+     Mỗi lớp là 1 block riêng với blockType="class", className="6T1" (tên lớp từ tiêu đề bảng), subject="".
+     Các hàng Buổi Sáng (S, Tiết 1..5) đặt tableSession="split", rowSession="morning" vào monS..sunS; các hàng Buổi Chiều (C, Tiết 1..5) đặt rowSession="afternoon" vào monC..sunC.
+     Trong từng ô của Dạng 3 chứa TÊN MÔN HỌC (vd "Toán", "Văn", "KHTN", "Nghệ thuật(Âm nhạc)", "IC3 (28 6T1&8 6T3)", "STEM (24 6T1&11 6T4)") — chép nguyên văn nội dung ô vào cột tương ứng.
+5. GIỮ NGUYÊN NỘI DUNG Ô: Ví dụ "1.9", "3.8+3.7", "4.9+4.8/(5.8)", "1.10+1.11/2.9", "4.9 TH", "5.6 CN", "2.10 TNXH", "3.6 ÂN", "6/9 - IC3", hoặc tên môn ở Dạng 3. Nhiều dòng trong 1 ô nối bằng 1 dấu cách.
+6. TÁCH GV & MÔN Ở CỘT TRÁI (với Dạng 1 & 2):
    - "THẦY HÒA (Mĩ thuật)" -> teacherName="Thầy Hòa", subject="Mĩ thuật"
    - "CÔ THỦY (TH-CN)" -> teacherName="Cô Thủy", subject="TH-CN"
    - Chỉ ghi tên môn -> subject=tên môn, teacherName="".
@@ -569,6 +636,8 @@ QUY TẮC BẮT BUỘC:
         items: {
           type: Type.OBJECT,
           properties: {
+            blockType: { type: Type.STRING },
+            className: { type: Type.STRING },
             subject: { type: Type.STRING },
             teacherName: { type: Type.STRING },
             weekMondayDate: { type: Type.STRING },
@@ -578,7 +647,7 @@ QUY TẮC BẮT BUỘC:
               items: rowSchema,
             },
           },
-          required: ['subject', 'rows'],
+          required: ['rows'],
         },
       },
     },
@@ -595,8 +664,8 @@ QUY TẮC BẮT BUỘC:
       },
       {
         text: isImage
-          ? 'Bước 1: Liệt kê TẤT CẢ các môn học trong ảnh vào detectedSubjects (tên ngắn gọn, không sót môn nào). Bước 2: Điền ĐẦY ĐỦ từng khối GV/Môn vào blocks -> rows[] theo các cột cố định (monS..sunC), căn đúng Sáng (S) / Chiều (C) và Tiết 1..5. Bỏ qua các cột trống không có tiết.'
-          : 'Bước 1: Liệt kê TẤT CẢ các môn học trên mọi trang vào detectedSubjects (tên ngắn gọn, không sót môn nào). Bước 2: Đọc toàn bộ từng trang từ trên xuống dưới, điền ĐẦY ĐỦ từng khối GV/Môn vào blocks -> rows[] theo các cột cố định (monS..sunC), căn đúng Sáng (S) / Chiều (C), Tiết 1..5 và đúng tuần.',
+          ? 'Bước 1: Liệt kê TẤT CẢ các môn học trong ảnh vào detectedSubjects (tên ngắn gọn, không sót môn nào). Bước 2: Nhận diện đúng dạng bảng (theo môn/GV hoặc theo từng lớp) và điền ĐẦY ĐỦ từng khối vào blocks -> rows[] theo các cột cố định (monS..sunC), căn đúng Sáng (S) / Chiều (C) và Tiết 1..5. Bỏ qua các cột trống.'
+          : 'Bước 1: Liệt kê TẤT CẢ các môn học trên mọi trang vào detectedSubjects (tên ngắn gọn, không sót môn nào). Bước 2: Đọc toàn bộ từng trang từ trên xuống dưới (hỗ trợ cả bảng theo môn/GV và bảng theo từng lớp), điền ĐẦY ĐỦ từng khối vào blocks -> rows[] theo các cột cố định (monS..sunC), căn đúng Sáng (S) / Chiều (C), Tiết 1..5 và đúng tuần.',
       },
     ],
   };
@@ -699,16 +768,29 @@ QUY TẮC BẮT BUỘC:
   let lastTeacherName = hint?.lastTeacherName || '';
 
   for (const block of parsed.blocks ?? []) {
-    const labelMeta = parseSubjectTeacherLabel(
-      String(block.subject || ''),
-      String(block.teacherName || '')
-    );
+    const cleanBlockClass = String(block.className || '')
+      .replace(/^(?:lớp|class)\s*[:\-]?\s*/i, '')
+      .trim();
+    const rawSubjStr = String(block.subject || '').trim();
+    const isClassBlock =
+      String(block.blockType || '').trim().toLowerCase() === 'class' ||
+      (Boolean(cleanBlockClass) &&
+        (!rawSubjStr ||
+          rawSubjStr === 'Bộ môn' ||
+          /^(?:lớp|tkb|thời\s*khóa\s*biểu)/i.test(rawSubjStr)));
 
-    const blockSubject =
-      labelMeta.subject === 'Bộ môn' && lastSubject ? lastSubject : labelMeta.subject;
-    const blockTeacher = labelMeta.teacherName || (blockSubject === lastSubject ? lastTeacherName : '');
+    const labelMeta = parseSubjectTeacherLabel(rawSubjStr, String(block.teacherName || ''));
 
-    if (blockSubject && blockSubject !== 'Bộ môn') {
+    const blockSubject = isClassBlock
+      ? ''
+      : labelMeta.subject === 'Bộ môn' && lastSubject
+        ? lastSubject
+        : labelMeta.subject;
+    const blockTeacher =
+      labelMeta.teacherName ||
+      (!isClassBlock && blockSubject === lastSubject ? lastTeacherName : '');
+
+    if (!isClassBlock && blockSubject && blockSubject !== 'Bộ môn') {
       lastSubject = blockSubject;
       lastTeacherName = blockTeacher;
       detectedSet.add(blockSubject);
@@ -737,15 +819,48 @@ QUY TẮC BẮT BUỘC:
       const periodNum = Math.min(6, Math.max(1, Math.round(Number(r.periodNumber || 1))));
       const rowSessionHint = normalizeSessionHint(r.rowSession);
 
+      let rowHasS = false;
+      let rowHasC = false;
+      for (const col of GRID_COLUMNS) {
+        const val = String(r[col.key] || '').trim();
+        if (!val || isNonTeachingCell(val)) continue;
+        if (col.colSession === 'morning') rowHasS = true;
+        else rowHasC = true;
+      }
+
       for (const col of GRID_COLUMNS) {
         const rawCell = String(r[col.key as GridColKey] || '').trim();
         if (!rawCell) continue;
 
-        const parsedCell = parseGridCellContent(rawCell, blockSubject, blockTeacher);
-        if (!parsedCell) continue;
+        let className = '';
+        let subject = '';
+        let teacherName = blockTeacher;
+        let room = '';
+        let cellStartTime: string | undefined;
+        let cellEndTime: string | undefined;
+
+        if (isClassBlock) {
+          const parsedClassCell = parseClassGridCellContent(rawCell, blockTeacher);
+          if (!parsedClassCell) continue;
+          className = cleanBlockClass;
+          subject = parsedClassCell.subject;
+          teacherName = parsedClassCell.teacherName;
+          room = parsedClassCell.room;
+          cellStartTime = parsedClassCell.startTime;
+          cellEndTime = parsedClassCell.endTime;
+        } else {
+          const parsedCell = parseGridCellContent(rawCell, blockSubject, blockTeacher);
+          if (!parsedCell) continue;
+          className = parsedCell.className;
+          subject = parsedCell.subject;
+          teacherName = parsedCell.teacherName;
+          room = parsedCell.room;
+          cellStartTime = parsedCell.startTime;
+          cellEndTime = parsedCell.endTime;
+        }
 
         let effectiveSession: 'morning' | 'afternoon' = col.colSession;
-        if (rowSessionHint && !(hasAnyMorningCol && hasAnyAfternoonCol)) {
+        if (rowSessionHint && !(rowHasS && rowHasC)) {
           effectiveSession = rowSessionHint;
         } else if (tableSessionHint === 'afternoon' && !hasAnyAfternoonCol && col.colSession === 'morning') {
           effectiveSession = 'afternoon';
@@ -758,27 +873,27 @@ QUY TẮC BẮT BUỘC:
           ? AFTERNOON_PERIOD_TIMES[periodNum] ?? AFTERNOON_PERIOD_TIMES[1]
           : MORNING_PERIOD_TIMES[periodNum] ?? MORNING_PERIOD_TIMES[1];
 
-        const startTime = normalizeTime(parsedCell.startTime || r.startTime, defaults.start);
-        const endTime = normalizeTime(parsedCell.endTime || r.endTime, defaults.end);
+        const startTime = normalizeTime(cellStartTime || r.startTime, defaults.start);
+        const endTime = normalizeTime(cellEndTime || r.endTime, defaults.end);
         const slotDate = addDaysIso(blockMonday, col.dow - 1);
         const periodLabel = `${isAfternoon ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`;
 
-        detectedSet.add(parsedCell.subject);
+        detectedSet.add(subject);
 
-        const dedupKey = `${parsedCell.className.toLowerCase()}|${slotDate}|${startTime}|${endTime}|${parsedCell.subject.toLowerCase()}`;
+        const dedupKey = `${className.toLowerCase()}|${slotDate}|${startTime}|${endTime}|${subject.toLowerCase()}`;
         if (seenSlotKeys.has(dedupKey)) continue;
         seenSlotKeys.add(dedupKey);
 
         normalizedSlots.push({
-          className: parsedCell.className,
+          className,
           dayOfWeek: col.dow,
           slotDate,
           periodName: periodLabel,
           startTime,
           endTime,
-          subject: parsedCell.subject,
-          teacherName: parsedCell.teacherName,
-          room: parsedCell.room,
+          subject,
+          teacherName,
+          room,
         });
       }
     }

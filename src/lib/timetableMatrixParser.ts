@@ -324,6 +324,81 @@ export function parseSingleGridCellContent(rawText: string): {
 }
 
 /**
+ * Parses a cell inside a per-class weekly timetable (where className is in the block title,
+ * e.g. "THỜI KHÓA BIỂU LỚP 6T1", and cells contain subjects like "Toán", "Nghệ thuật(Âm nhạc)",
+ * "IC3 (28 6T1&8 6T3)", "STEM (24 6T1&11 6T4)", "Toán (Thầy Hùng)").
+ */
+export function parseClassGridCellContent(
+  rawText: string,
+  defaultTeacherName = ''
+): {
+  subject: string;
+  teacherName: string;
+  startTime?: string;
+  endTime?: string;
+  room?: string;
+} | null {
+  const cleanedRaw = rawText.replace(/\s+/g, ' ').trim();
+  if (!cleanedRaw || isNonTeachingCell(cleanedRaw)) return null;
+
+  if (/^(thứ\s*[2-7]|chủ\s*nhật|buổi\s*(sáng|chiều)|sáng|chiều|tiết\s*\d+|\d{1,2})$/i.test(cleanedRaw)) {
+    return null;
+  }
+
+  const timeExtracted = extractTimeRange(cleanedRaw);
+  let text = timeExtracted.cleanedText;
+  if (!text || isNonTeachingCell(text)) return null;
+
+  let room = '';
+  let teacherName = defaultTeacherName;
+
+  // Room note: "(P.201)" or "(Phòng 3)"
+  const explicitRoomMatch = text.match(/\((?:Phòng|P\.?)\s*([^)]+)\)|\b(?:Phòng|P\.?)\s*([A-Za-z0-9.-]+)/i);
+  if (explicitRoomMatch) {
+    room = (explicitRoomMatch[1] || explicitRoomMatch[2] || '').trim();
+    text = text.replace(explicitRoomMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Teacher in parentheses: "Toán (Thầy Hùng)" or "IC3 (Ms. Anna)"
+  const parenTeacherMatch = text.match(
+    /^(.+?)\s*\(((?:thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss|gv|giáo viên)\s+[^)]+)\)\s*$/i
+  );
+  if (parenTeacherMatch) {
+    text = parenTeacherMatch[1].trim();
+    teacherName = toVietnameseTitleCase(parenTeacherMatch[2]);
+  }
+
+  // Split/count/group parenthetical containing digits: e.g. "IC3 (28 6T1&8 6T3)", "STEM (24 6T1&11 6T4)"
+  // Keep pure-text clarifications like "Nghệ thuật(Âm nhạc)", "Nghệ thuật(Mĩ thuật)" intact!
+  const parenGroupMatch = text.match(/^(.+?)\s*\(([^)]*\d[^)]*)\)\s*$/);
+  if (parenGroupMatch && parenGroupMatch[1].trim().length >= 2) {
+    const inner = parenGroupMatch[2].trim();
+    text = parenGroupMatch[1].trim();
+    if (!room) room = inner;
+  }
+
+  // Explicit "Subject - Teacher": "IC3 - Cô Lan"
+  const dashTeacherMatch = text.match(
+    /^(.+?)\s*[-–|:]\s*((?:thầy|thay|cô|co|mr\.?|ms\.?|mrs\.?|miss|gv)\s+.+)$/i
+  );
+  if (dashTeacherMatch) {
+    text = dashTeacherMatch[1].trim();
+    teacherName = toVietnameseTitleCase(dashTeacherMatch[2]);
+  }
+
+  const subject = text.replace(/\s+/g, ' ').trim();
+  if (!subject || isNonTeachingCell(subject)) return null;
+
+  return {
+    subject,
+    teacherName,
+    startTime: timeExtracted.startTime,
+    endTime: timeExtracted.endTime,
+    room,
+  };
+}
+
+/**
  * Parses a cell inside a multi-subject matrix where blockSubject is known from the left column.
  * Handles:
  * - "1.9", "4.10" -> className="1.9", subject=blockSubject
@@ -548,11 +623,13 @@ export function extractSectionMetadata(
   fallbackMonday: string,
   fallbackSubject = '',
   fallbackTeacher = '',
-  sectionHintName = ''
+  sectionHintName = '',
+  fallbackClassName = ''
 ): {
   effectiveMondayDate: string;
   subject: string;
   teacherName: string;
+  className: string;
 } {
   const fullText = lines.join('\n');
 
@@ -561,6 +638,47 @@ export function extractSectionMetadata(
     fallbackMonday,
     sectionHintName
   );
+
+  // Detect per-class timetable title e.g. "THỜI KHÓA BIỂU LỚP 6T1 NĂM HỌC 2026-2027 ÁP DỤNG NGÀY 28/09/2026"
+  let detectedExplicitClass = '';
+  const cleanClassToken = (raw: string): string => {
+    const tok = raw
+      .replace(/^[:\-.\s]+/, '')
+      .replace(/\s+(?:năm\s*học|học\s*kỳ|áp\s*dụng|từ\s*ngày|từ\s*tuần|tuần).*$/i, '')
+      .replace(/[,;()]+$/g, '')
+      .trim();
+    if (!tok || tok.length > 20) return '';
+    if (!/\d/.test(tok)) return '';
+    if (/^(?:học|ghép|này|trưởng|chọn|20\d{2})$/i.test(normalizeViSearch(tok))) return '';
+    return tok;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+
+    const tkbClassMatch = line.match(
+      /(?:thời\s*khóa\s*biểu|tkb|lịch\s*học)\s*(?:của\s*)?(?:lớp|chi\s*đoàn)\s*[:\-]?\s*([0-9A-Za-zÀ-ỹ./_-]{1,20})/i
+    );
+    if (tkbClassMatch) {
+      const cleaned = cleanClassToken(tkbClassMatch[1]);
+      if (cleaned) {
+        detectedExplicitClass = cleaned;
+        break;
+      }
+    }
+
+    const classLabelMatch = line.match(
+      /(?:^|\b)lớp\s*[:\-]?\s*([0-9]{1,2}[A-Za-zÀ-ỹ0-9./_-]{0,12}|[A-Za-zÀ-ỹ]{1,4}[0-9]{1,2}[A-Za-z0-9./_-]{0,8})(?:\b|$)/i
+    );
+    if (classLabelMatch) {
+      const cleaned = cleanClassToken(classLabelMatch[1]);
+      if (cleaned) {
+        detectedExplicitClass = cleaned;
+        break;
+      }
+    }
+  }
 
   let subject = fallbackSubject;
   const cleanSubjectCandidate = (raw: string): string => {
@@ -634,7 +752,20 @@ export function extractSectionMetadata(
     }
   }
 
+  // Check if sectionHintName (e.g. Excel sheet tab name) is a class name like "6T1", "Lớp 6A1" or a subject
+  let className = detectedExplicitClass;
+  if (!className && !subject && sectionHintName) {
+    const sheetTrim = sectionHintName.trim();
+    const sheetClassMatch = sheetTrim.match(
+      /^(?:lớp\s*)?([0-9]{1,2}(?:[./][0-9A-Za-zÀ-ỹ]+|[A-Za-zÀ-ỹ][0-9A-Za-zÀ-ỹ]*))$/i
+    );
+    if (sheetClassMatch && !isTargetTimetableSubject(sheetTrim)) {
+      className = sheetClassMatch[1].trim();
+    }
+  }
+
   if (
+    !className &&
     (!subject || subject === fallbackSubject) &&
     sectionHintName &&
     !/^(sheet\s*\d+|trang\s*\d+|tkb|thoi\s*khoa\s*bieu)$/i.test(normalizeViSearch(sectionHintName))
@@ -642,6 +773,14 @@ export function extractSectionMetadata(
     const hintTarget = extractTargetSubjectKeyword(sectionHintName);
     const cleanedHint = hintTarget || cleanSubjectCandidate(sectionHintName);
     if (cleanedHint) subject = cleanedHint;
+  }
+
+  if (!className && !detectedExplicitClass && !subject) {
+    className = fallbackClassName;
+  }
+  // If an explicit class header appeared (with no explicit subject in the same header), clear inherited subject
+  if (detectedExplicitClass && !subjColonMatch && subject === fallbackSubject) {
+    subject = '';
   }
 
   let teacherName = fallbackTeacher;
@@ -661,7 +800,7 @@ export function extractSectionMetadata(
     }
   }
 
-  return { effectiveMondayDate, subject, teacherName };
+  return { effectiveMondayDate, subject, teacherName, className };
 }
 
 export function finalizeParsedResult(
@@ -748,7 +887,8 @@ export function parse2DGridRows(
   baseMonday: string,
   defaultTeacherName: string,
   carriedContext?: CarriedMatrixGridContext | null,
-  defaultSubject = ''
+  defaultSubject = '',
+  defaultClassName = ''
 ): {
   slots: ParsedPdfResult['slots'];
   matrixContext: CarriedMatrixGridContext | null;
@@ -960,16 +1100,31 @@ export function parse2DGridRows(
   let activeSectionMonday = baseMonday;
   let activeSectionSubject = defaultSubject;
   let activeSectionTeacher = defaultTeacherName;
+  let activeSectionClassName = defaultClassName;
 
   for (let hIdx = 0; hIdx < weekdayHeaderIndices.length; hIdx++) {
     const hdrRowIdx = weekdayHeaderIndices[hIdx];
-    const prevEndIdx =
-      hIdx === 0 ? Math.max(0, hdrRowIdx - 8) : Math.max(weekdayHeaderIndices[hIdx - 1] + 2, hdrRowIdx - 6);
-    if (hdrRowIdx > prevEndIdx) {
-      const preLines = rows
-        .slice(prevEndIdx, hdrRowIdx)
+    const prevStartIdx = hIdx === 0 ? 0 : weekdayHeaderIndices[hIdx - 1] + 1;
+    if (hdrRowIdx > prevStartIdx) {
+      const candidateRows = rows.slice(prevStartIdx, hdrRowIdx);
+      const preLines = candidateRows
+        .filter((r) => {
+          const nonEmpty = r.map((c) => c.trim()).filter(Boolean);
+          if (nonEmpty.length === 0) return false;
+          // At top of document/sheet keep all lines; between stacked tables keep banner/title rows
+          if (hIdx === 0) return true;
+          const isDataRow =
+            nonEmpty.length >= 4 &&
+            (/^[sc]$/i.test(nonEmpty[0]) || /^(?:tiết\s*)?[1-6]$/i.test(nonEmpty[0]) || /^(?:tiết\s*)?[1-6]$/i.test(nonEmpty[1] || ''));
+          if (isDataRow) return false;
+          return (
+            nonEmpty.length <= 3 ||
+            /(?:thời\s*khóa\s*biểu|tkb|lớp|môn|buổi|tuần|áp\s*dụng|ngày)/i.test(nonEmpty.join(' '))
+          );
+        })
         .map((r) => r.map((c) => c.trim()).filter(Boolean).join(' '))
         .filter(Boolean);
+
       if (preLines.length > 0) {
         const isAfternoonCont =
           hIdx > 0 && /buổi\s*chiều|\bchiều\b/i.test(preLines.join(' ')) && !/\bmôn\b/i.test(preLines.join(' '));
@@ -977,13 +1132,16 @@ export function parse2DGridRows(
           preLines,
           activeSectionMonday,
           isAfternoonCont ? activeSectionSubject : '',
-          activeSectionTeacher
+          activeSectionTeacher,
+          '',
+          activeSectionClassName
         );
         activeSectionMonday = secMeta.effectiveMondayDate;
+        activeSectionClassName = secMeta.className;
         if (secMeta.subject) {
           activeSectionSubject = secMeta.subject;
         } else if (!isAfternoonCont && hIdx > 0) {
-          activeSectionSubject = defaultSubject;
+          activeSectionSubject = activeSectionClassName ? '' : defaultSubject;
         }
         activeSectionTeacher = secMeta.teacherName;
       }
@@ -1291,15 +1449,35 @@ export function parse2DGridRows(
         }
         if (periodNum > 6) continue;
 
+        const isPerClassGrid = Boolean(activeSectionClassName) && !activeSectionSubject;
+
         for (const dc of dayCols) {
           const cellText = (row[dc.colIdx] || '').trim();
           if (!cellText) continue;
-          const parsedCell = parseSingleGridCellContent(cellText);
-          if (!parsedCell) continue;
 
           const timeMap =
             currentSession === 'afternoon' ? AFTERNOON_PERIOD_TIMES : MORNING_PERIOD_TIMES;
           const defaults = timeMap[periodNum] ?? timeMap[1];
+
+          if (isPerClassGrid) {
+            const parsedClassCell = parseClassGridCellContent(cellText, activeSectionTeacher);
+            if (!parsedClassCell) continue;
+            slots.push({
+              className: activeSectionClassName,
+              dayOfWeek: dc.dow,
+              slotDate: dowDateOverride.get(dc.dow) || addDaysIso(activeSectionMonday, dc.dow - 1),
+              periodName: `${currentSession === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${periodNum}`,
+              startTime: parsedClassCell.startTime || defaults.start,
+              endTime: parsedClassCell.endTime || defaults.end,
+              subject: parsedClassCell.subject,
+              teacherName: parsedClassCell.teacherName,
+              room: parsedClassCell.room || '',
+            });
+            continue;
+          }
+
+          const parsedCell = parseSingleGridCellContent(cellText);
+          if (!parsedCell) continue;
 
           const resolvedSubject =
             parsedCell.subject && parsedCell.subject !== 'English'

@@ -8,6 +8,7 @@ import {
   extractMetadataFromLines,
   extractSectionMetadata,
   finalizeParsedResult,
+  parseClassGridCellContent,
   parseMultiSubjectCellContent,
   parseSessionLabel,
   parseSingleGridCellContent,
@@ -686,6 +687,7 @@ export async function parseTimetablePdfLocally(
     : weekStartDate;
   let activeDefaultTeacher = '';
   let activeClassicSubject = '';
+  let activeClassicClassName = '';
 
   const allSlots: ParsedPdfResult['slots'] = [];
   const scannedPageNumbers: number[] = [];
@@ -768,10 +770,13 @@ export async function parseTimetablePdfLocally(
         pageTopLines,
         activeMondayDate,
         activeClassicSubject,
-        activeDefaultTeacher
+        activeDefaultTeacher,
+        '',
+        activeClassicClassName
       );
       activeMondayDate = pageSecMeta.effectiveMondayDate;
       activeClassicSubject = pageSecMeta.subject;
+      activeClassicClassName = pageSecMeta.className;
       activeDefaultTeacher = pageSecMeta.teacherName;
 
       if (carriedMatrixLayout) {
@@ -823,9 +828,12 @@ export async function parseTimetablePdfLocally(
         headingLines,
         activeMondayDate,
         isAfternoonCont ? activeClassicSubject : '',
-        activeDefaultTeacher
+        activeDefaultTeacher,
+        '',
+        activeClassicClassName
       );
       activeMondayDate = secMeta.effectiveMondayDate;
+      activeClassicClassName = secMeta.className;
       if (secMeta.subject) {
         activeClassicSubject = secMeta.subject;
       } else if (!isAfternoonCont) {
@@ -1024,18 +1032,39 @@ export async function parseTimetablePdfLocally(
         }
       }
 
+      const isPerClassGrid = Boolean(activeClassicClassName) && !activeClassicSubject;
+
       for (const cell of cellMap.values()) {
         const ordered = [...cell.boxes].sort((a, b) => b.y - a.y || a.x - b.x);
         const rawCellText = ordered.map((x) => x.str).join(' ');
-        const parsedCell = parseSingleGridCellContent(rawCellText);
-        if (!parsedCell) continue;
 
         const timeMap = cell.session === 'afternoon' ? AFTERNOON_PERIOD_TIMES : MORNING_PERIOD_TIMES;
         const defaults = timeMap[cell.periodNum] ?? timeMap[1];
-        const startTime = parsedCell.startTime || defaults.start;
-        const endTime = parsedCell.endTime || defaults.end;
         const slotDate = addDaysIso(activeMondayDate, cell.dow - 1);
         const periodName = `${cell.session === 'afternoon' ? 'Chiều' : 'Sáng'} - Tiết ${cell.periodNum}`;
+
+        if (isPerClassGrid) {
+          const parsedClassCell = parseClassGridCellContent(rawCellText, activeDefaultTeacher);
+          if (!parsedClassCell) continue;
+          allSlots.push({
+            className: activeClassicClassName,
+            dayOfWeek: cell.dow,
+            slotDate,
+            periodName,
+            startTime: parsedClassCell.startTime || defaults.start,
+            endTime: parsedClassCell.endTime || defaults.end,
+            subject: parsedClassCell.subject,
+            teacherName: parsedClassCell.teacherName,
+            room: parsedClassCell.room || '',
+          });
+          continue;
+        }
+
+        const parsedCell = parseSingleGridCellContent(rawCellText);
+        if (!parsedCell) continue;
+
+        const startTime = parsedCell.startTime || defaults.start;
+        const endTime = parsedCell.endTime || defaults.end;
 
         const resolvedSubject =
           parsedCell.subject && parsedCell.subject !== 'English'

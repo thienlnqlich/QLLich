@@ -196,6 +196,7 @@ export async function parseTimetableWordLocally(
   let carriedCtx: CarriedMatrixGridContext | null = null;
   let activeMonday = schoolMeta.effectiveMondayDate;
   let activeSubject = '';
+  let activeClassName = '';
   let activeTeacher = schoolMeta.defaultTeacherName;
 
   for (const sec of sections) {
@@ -208,10 +209,13 @@ export async function parseTimetableWordLocally(
       sec.preLines,
       activeMonday,
       hasOwnHeader && !isAfternoonCont ? '' : activeSubject,
-      activeTeacher
+      activeTeacher,
+      '',
+      hasOwnHeader ? activeClassName : activeClassName
     );
     activeMonday = secMeta.effectiveMondayDate;
     activeSubject = secMeta.subject;
+    activeClassName = secMeta.className;
     activeTeacher = secMeta.teacherName;
 
     const res = parse2DGridRows(
@@ -219,7 +223,8 @@ export async function parseTimetableWordLocally(
       activeMonday,
       activeTeacher,
       hasOwnHeader ? null : carriedCtx,
-      activeSubject
+      activeSubject,
+      activeClassName
     );
     allSlots.push(...res.slots);
     if (res.matrixContext) {
@@ -374,7 +379,8 @@ export async function parseTimetableExcelLocally(
       sheetMeta.effectiveMondayDate,
       sheetMeta.teacherName,
       hasOwnHeader ? null : carriedCtx,
-      sheetMeta.subject
+      sheetMeta.subject,
+      sheetMeta.className
     );
     allSlots.push(...res.slots);
     if (res.matrixContext) {
