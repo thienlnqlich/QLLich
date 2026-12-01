@@ -526,21 +526,173 @@ app.use('/api', async (_req, _res, next) => {
     });
   });
 
+  app.post('/api/schools/bulk-import', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
+    const rawSchools = Array.isArray(req.body?.schools) ? req.body.schools : [];
+    if (rawSchools.length === 0) {
+      res.status(400).json({ error: 'Danh sách trường học nhập từ Excel đang trống.' });
+      return;
+    }
+
+    const normalizeKey = (val: unknown) =>
+      String(val || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+
+    const existingRes = await execQuery('SELECT name FROM schools');
+    const seenKeys = new Set<string>(existingRes.rows.map((r) => normalizeKey(r.name)));
+
+    const toInsert: Array<{
+      name: string;
+      code: string;
+      address: string;
+      phone: string;
+      latitude: number | null;
+      longitude: number | null;
+      mapLink: string;
+      notes: string;
+    }> = [];
+    const skippedNames: string[] = [];
+
+    for (const item of rawSchools) {
+      const cleanName = String(item?.name || '').trim().replace(/\s+/g, ' ');
+      if (!cleanName) continue;
+      const key = normalizeKey(cleanName);
+      if (seenKeys.has(key)) {
+        skippedNames.push(cleanName);
+        continue;
+      }
+      seenKeys.add(key);
+
+      const latRaw = item?.latitude;
+      const lngRaw = item?.longitude;
+      const lat = latRaw !== null && latRaw !== undefined && latRaw !== '' ? Number(latRaw) : null;
+      const lng = lngRaw !== null && lngRaw !== undefined && lngRaw !== '' ? Number(lngRaw) : null;
+      const safeLat = lat !== null && Number.isFinite(lat) ? lat : null;
+      const safeLng = lng !== null && Number.isFinite(lng) ? lng : null;
+      const safeLink =
+        sanitizeSafeUrl(String(item?.mapLink || '')) ||
+        (safeLat !== null && safeLng !== null ? `https://www.google.com/maps?q=${safeLat},${safeLng}` : '');
+
+      toInsert.push({
+        name: cleanName,
+        code: String(item?.code || '').trim(),
+        address: String(item?.address || '').trim(),
+        phone: String(item?.phone || '').trim(),
+        latitude: safeLat,
+        longitude: safeLng,
+        mapLink: safeLink,
+        notes: String(item?.notes || '').trim(),
+      });
+    }
+
+    if (toInsert.length === 0) {
+      res.status(400).json({
+        error:
+          skippedNames.length > 0
+            ? `Tất cả ${skippedNames.length} trường trong file đã tồn tại hoặc không có tên trường mới hợp lệ.`
+            : 'Không tìm thấy tên trường hợp lệ nào trong file Excel.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
+      const chunk = toInsert.slice(i, i + CHUNK_SIZE);
+      await db.batch(
+        chunk.map((s) => ({
+          sql: `INSERT INTO schools (name, code, address, phone, latitude, longitude, map_link, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [s.name, s.code, s.address, s.phone, s.latitude, s.longitude, s.mapLink, s.notes],
+        })),
+        'write'
+      );
+    }
+
+    const refreshedRes = await execQuery(
+      `SELECT s.*, (SELECT COUNT(*) FROM classes c WHERE c.school_id = s.id) AS class_count
+       FROM schools s
+       ORDER BY s.id DESC`
+    );
+
+    res.status(201).json({
+      ok: true,
+      createdCount: toInsert.length,
+      skippedCount: skippedNames.length,
+      skippedNames,
+      schools: refreshedRes.rows,
+    });
+  });
+
+  async function deleteSchoolsCascade(schoolIds: number[]) {
+    const placeholders = schoolIds.map(() => '?').join(', ');
+    const assignedRes = await execQuery(
+      `SELECT teacher_id, assistant_id, substitute_teacher_id, substitute_assistant_id
+       FROM timetable_slots
+       WHERE school_id IN (${placeholders})`,
+      schoolIds
+    );
+
+    const assignedTeacherSet = new Set<number>();
+    for (const r of assignedRes.rows) {
+      for (const col of [r.teacher_id, r.assistant_id, r.substitute_teacher_id, r.substitute_assistant_id]) {
+        const n = Number(col);
+        if (Number.isFinite(n) && n > 0) {
+          assignedTeacherSet.add(n);
+        }
+      }
+    }
+    const deletedTeacherIds = Array.from(assignedTeacherSet);
+
+    const db = getDb();
+    const stmts: Array<{ sql: string; args: Array<string | number> }> = [
+      { sql: 'PRAGMA foreign_keys = ON', args: [] },
+      { sql: `DELETE FROM timetable_slots WHERE school_id IN (${placeholders})`, args: schoolIds },
+      { sql: `DELETE FROM classes WHERE school_id IN (${placeholders})`, args: schoolIds },
+      { sql: `DELETE FROM schools WHERE id IN (${placeholders})`, args: schoolIds },
+    ];
+
+    if (deletedTeacherIds.length > 0) {
+      const tPlaceholders = deletedTeacherIds.map(() => '?').join(', ');
+      stmts.push(
+        {
+          sql: `DELETE FROM timetable_slots
+                WHERE teacher_id IN (${tPlaceholders})
+                   OR assistant_id IN (${tPlaceholders})
+                   OR substitute_teacher_id IN (${tPlaceholders})
+                   OR substitute_assistant_id IN (${tPlaceholders})`,
+          args: [
+            ...deletedTeacherIds,
+            ...deletedTeacherIds,
+            ...deletedTeacherIds,
+            ...deletedTeacherIds,
+          ],
+        },
+        {
+          sql: `DELETE FROM payroll_adjustments WHERE teacher_id IN (${tPlaceholders})`,
+          args: deletedTeacherIds,
+        },
+        {
+          sql: `DELETE FROM teachers WHERE id IN (${tPlaceholders})`,
+          args: deletedTeacherIds,
+        }
+      );
+    }
+
+    await db.batch(stmts, 'write');
+    void runDailyAlertChecks().catch(() => {});
+    return { deletedTeacherIds };
+  }
+
   app.delete('/api/schools/:id', requireAuth, requireRole(['admin']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ error: 'ID trường không hợp lệ.' });
       return;
     }
-    const db = getDb();
-    await db.batch(
-      [
-        { sql: 'PRAGMA foreign_keys = ON', args: [] },
-        { sql: 'DELETE FROM schools WHERE id = ?', args: [id] },
-      ],
-      'write'
-    );
-    res.json({ ok: true });
+    const { deletedTeacherIds } = await deleteSchoolsCascade([id]);
+    res.json({ ok: true, deletedTeacherIds });
   });
 
   app.post('/api/schools/bulk-delete', requireAuth, requireRole(['admin']), async (req: AuthedRequest, res: Response) => {
@@ -552,16 +704,8 @@ app.use('/api', async (_req, _res, next) => {
       res.status(400).json({ error: 'Chưa chọn trường nào để xóa.' });
       return;
     }
-    const placeholders = ids.map(() => '?').join(', ');
-    const db = getDb();
-    await db.batch(
-      [
-        { sql: 'PRAGMA foreign_keys = ON', args: [] },
-        { sql: `DELETE FROM schools WHERE id IN (${placeholders})`, args: ids },
-      ],
-      'write'
-    );
-    res.json({ ok: true, deletedCount: ids.length });
+    const { deletedTeacherIds } = await deleteSchoolsCascade(ids);
+    res.json({ ok: true, deletedCount: ids.length, deletedTeacherIds });
   });
 
   // ==================== CLASSES ====================
@@ -717,6 +861,7 @@ app.use('/api', async (_req, _res, next) => {
       teacherType,
       nationality,
       hourlyRate,
+      rateUnit,
       passportNumber,
       visaNumber,
       visaExpiry,
@@ -731,8 +876,9 @@ app.use('/api', async (_req, _res, next) => {
     const cleanName = String(fullName || '').trim();
     const rate = Number(hourlyRate || 0);
     const tType = teacherType === 'assistant' ? 'assistant' : 'main';
+    const rUnit = rateUnit === 'period' ? 'period' : 'hour';
     if (!cleanName || !Number.isFinite(rate) || rate < 0) {
-      res.status(400).json({ error: 'Vui lòng nhập họ tên nhân sự và đơn giá/giờ hợp lệ.' });
+      res.status(400).json({ error: 'Vui lòng nhập họ tên nhân sự và đơn giá hợp lệ.' });
       return;
     }
 
@@ -748,13 +894,14 @@ app.use('/api', async (_req, _res, next) => {
     const cleanNotes = String(notes || '').trim();
 
     const insertRes = await execQuery(
-      `INSERT INTO teachers (full_name, teacher_type, nationality, hourly_rate, passport_number, visa_number, visa_expiry, work_permit_number, work_permit_expiry, phone, email, status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO teachers (full_name, teacher_type, nationality, hourly_rate, rate_unit, passport_number, visa_number, visa_expiry, work_permit_number, work_permit_expiry, phone, email, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         cleanName,
         tType,
         cleanNationality,
         rate,
+        rUnit,
         cleanPassport,
         cleanVisa,
         cleanVisaExp,
@@ -776,6 +923,7 @@ app.use('/api', async (_req, _res, next) => {
         teacher_type: tType,
         nationality: cleanNationality,
         hourly_rate: rate,
+        rate_unit: rUnit,
         passport_number: cleanPassport,
         visa_number: cleanVisa,
         visa_expiry: cleanVisaExp,
@@ -789,6 +937,100 @@ app.use('/api', async (_req, _res, next) => {
     });
   });
 
+  app.post('/api/teachers/bulk-import', requireAuth, requireRole(['admin', 'hr_manager', 'hr_staff']), async (req: AuthedRequest, res: Response) => {
+    const rawTeachers = Array.isArray(req.body?.teachers) ? req.body.teachers : [];
+    if (rawTeachers.length === 0) {
+      res.status(400).json({ error: 'Danh sách giáo viên / trợ giảng từ Excel đang trống.' });
+      return;
+    }
+
+    const toInsert: Array<{
+      fullName: string;
+      teacherType: 'main' | 'assistant';
+      nationality: string;
+      hourlyRate: number;
+      rateUnit: 'hour' | 'period';
+      passportNumber: string;
+      visaNumber: string;
+      visaExpiry: string | null;
+      workPermitNumber: string;
+      workPermitExpiry: string | null;
+      phone: string;
+      email: string;
+      status: 'active' | 'inactive';
+      notes: string;
+    }> = [];
+
+    for (let i = 0; i < rawTeachers.length; i++) {
+      const item = rawTeachers[i];
+      const cleanName = String(item?.fullName || '').trim().replace(/\s+/g, ' ');
+      if (!cleanName) continue;
+      const rate = Number(item?.hourlyRate ?? 0);
+      if (!Number.isFinite(rate) || rate < 0) {
+        res.status(400).json({ error: `Dòng ${i + 1} (${cleanName}): Số tiền không hợp lệ.` });
+        return;
+      }
+      toInsert.push({
+        fullName: cleanName,
+        teacherType: item?.teacherType === 'assistant' ? 'assistant' : 'main',
+        nationality: String(item?.nationality || '').trim(),
+        hourlyRate: rate,
+        rateUnit: item?.rateUnit === 'period' ? 'period' : 'hour',
+        passportNumber: String(item?.passportNumber || '').trim(),
+        visaNumber: String(item?.visaNumber || '').trim(),
+        visaExpiry: item?.visaExpiry ? String(item.visaExpiry).trim() : null,
+        workPermitNumber: String(item?.workPermitNumber || '').trim(),
+        workPermitExpiry: item?.workPermitExpiry ? String(item.workPermitExpiry).trim() : null,
+        phone: String(item?.phone || '').trim(),
+        email: String(item?.email || '').trim(),
+        status: item?.status === 'inactive' ? 'inactive' : 'active',
+        notes: String(item?.notes || '').trim(),
+      });
+    }
+
+    if (toInsert.length === 0) {
+      res.status(400).json({ error: 'Không có dòng giáo viên / trợ giảng hợp lệ nào để lưu.' });
+      return;
+    }
+
+    const db = getDb();
+    const CHUNK_SIZE = 80;
+    for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
+      const chunk = toInsert.slice(i, i + CHUNK_SIZE);
+      await db.batch(
+        chunk.map((t) => ({
+          sql: `INSERT INTO teachers (full_name, teacher_type, nationality, hourly_rate, rate_unit, passport_number, visa_number, visa_expiry, work_permit_number, work_permit_expiry, phone, email, status, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            t.fullName,
+            t.teacherType,
+            t.nationality,
+            t.hourlyRate,
+            t.rateUnit,
+            t.passportNumber,
+            t.visaNumber,
+            t.visaExpiry,
+            t.workPermitNumber,
+            t.workPermitExpiry,
+            t.phone,
+            t.email,
+            t.status,
+            t.notes,
+          ],
+        })),
+        'write'
+      );
+    }
+
+    const refreshedRes = await execQuery('SELECT * FROM teachers ORDER BY id DESC');
+    void runDailyAlertChecks().catch(() => {});
+    res.status(201).json({
+      ok: true,
+      createdCount: toInsert.length,
+      teachers: refreshedRes.rows,
+    });
+  });
+
   app.put('/api/teachers/:id', requireAuth, requireRole(['admin', 'hr_manager', 'hr_staff']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
     const {
@@ -796,6 +1038,7 @@ app.use('/api', async (_req, _res, next) => {
       teacherType,
       nationality,
       hourlyRate,
+      rateUnit,
       passportNumber,
       visaNumber,
       visaExpiry,
@@ -810,8 +1053,9 @@ app.use('/api', async (_req, _res, next) => {
     const cleanName = String(fullName || '').trim();
     const rate = Number(hourlyRate || 0);
     const tType = teacherType === 'assistant' ? 'assistant' : 'main';
+    const rUnit = rateUnit === 'period' ? 'period' : 'hour';
     if (!cleanName || !Number.isFinite(rate) || rate < 0) {
-      res.status(400).json({ error: 'Họ tên và đơn giá/giờ không hợp lệ.' });
+      res.status(400).json({ error: 'Họ tên và đơn giá không hợp lệ.' });
       return;
     }
 
@@ -828,7 +1072,7 @@ app.use('/api', async (_req, _res, next) => {
 
     await execQuery(
       `UPDATE teachers
-       SET full_name = ?, teacher_type = ?, nationality = ?, hourly_rate = ?, passport_number = ?, visa_number = ?, visa_expiry = ?,
+       SET full_name = ?, teacher_type = ?, nationality = ?, hourly_rate = ?, rate_unit = ?, passport_number = ?, visa_number = ?, visa_expiry = ?,
            work_permit_number = ?, work_permit_expiry = ?, phone = ?, email = ?, status = ?, notes = ?
        WHERE id = ?`,
       [
@@ -836,6 +1080,7 @@ app.use('/api', async (_req, _res, next) => {
         tType,
         cleanNationality,
         rate,
+        rUnit,
         cleanPassport,
         cleanVisa,
         cleanVisaExp,
@@ -857,6 +1102,7 @@ app.use('/api', async (_req, _res, next) => {
         teacher_type: tType,
         nationality: cleanNationality,
         hourly_rate: rate,
+        rate_unit: rUnit,
         passport_number: cleanPassport,
         visa_number: cleanVisa,
         visa_expiry: cleanVisaExp,
@@ -870,20 +1116,41 @@ app.use('/api', async (_req, _res, next) => {
     });
   });
 
+  async function deleteTeachersCascade(teacherIds: number[]) {
+    const placeholders = teacherIds.map(() => '?').join(', ');
+    const db = getDb();
+    await db.batch(
+      [
+        { sql: 'PRAGMA foreign_keys = ON', args: [] },
+        {
+          sql: `DELETE FROM timetable_slots
+                WHERE teacher_id IN (${placeholders})
+                   OR assistant_id IN (${placeholders})
+                   OR substitute_teacher_id IN (${placeholders})
+                   OR substitute_assistant_id IN (${placeholders})`,
+          args: [...teacherIds, ...teacherIds, ...teacherIds, ...teacherIds],
+        },
+        {
+          sql: `DELETE FROM payroll_adjustments WHERE teacher_id IN (${placeholders})`,
+          args: teacherIds,
+        },
+        {
+          sql: `DELETE FROM teachers WHERE id IN (${placeholders})`,
+          args: teacherIds,
+        },
+      ],
+      'write'
+    );
+    void runDailyAlertChecks().catch(() => {});
+  }
+
   app.delete('/api/teachers/:id', requireAuth, requireRole(['admin', 'hr_manager']), async (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ error: 'ID nhân sự không hợp lệ.' });
       return;
     }
-    const db = getDb();
-    await db.batch(
-      [
-        { sql: 'PRAGMA foreign_keys = ON', args: [] },
-        { sql: 'DELETE FROM teachers WHERE id = ?', args: [id] },
-      ],
-      'write'
-    );
+    await deleteTeachersCascade([id]);
     res.json({ ok: true });
   });
 
@@ -896,15 +1163,7 @@ app.use('/api', async (_req, _res, next) => {
       res.status(400).json({ error: 'Chưa chọn giáo viên / trợ giảng nào để xóa.' });
       return;
     }
-    const placeholders = ids.map(() => '?').join(', ');
-    const db = getDb();
-    await db.batch(
-      [
-        { sql: 'PRAGMA foreign_keys = ON', args: [] },
-        { sql: `DELETE FROM teachers WHERE id IN (${placeholders})`, args: ids },
-      ],
-      'write'
-    );
+    await deleteTeachersCascade(ids);
     res.json({ ok: true, deletedCount: ids.length });
   });
 
@@ -2206,9 +2465,18 @@ app.use('/api', async (_req, _res, next) => {
     }>>();
 
     const rateByTeacher = new Map<number, number>();
+    const rateUnitByTeacher = new Map<number, 'hour' | 'period'>();
     for (const t of teachersRes.rows) {
-      rateByTeacher.set(Number(t.id), Number(t.hourly_rate || 0));
+      const tid = Number(t.id);
+      rateByTeacher.set(tid, Number(t.hourly_rate || 0));
+      rateUnitByTeacher.set(tid, String(t.rate_unit || 'hour') === 'period' ? 'period' : 'hour');
     }
+
+    const calcSlotAmount = (tid: number, hours: number) => {
+      const rate = rateByTeacher.get(tid) ?? 0;
+      const unit = rateUnitByTeacher.get(tid) ?? 'hour';
+      return unit === 'period' ? Math.round(rate) : Math.round(hours * rate);
+    };
 
     for (const s of slotsRes.rows) {
       const hours = calcDurationHours(String(s.start_time), String(s.end_time));
@@ -2238,8 +2506,7 @@ app.use('/api', async (_req, _res, next) => {
           absentSlotsByTeacher.set(mainTid, absArr);
         }
         if (subTid) {
-          const subRate = rateByTeacher.get(subTid) ?? 0;
-          const amount = Math.round(hours * subRate);
+          const amount = calcSlotAmount(subTid, hours);
           const arr = slotsByTeacher.get(subTid) ?? [];
           arr.push({
             id: Number(s.id),
@@ -2259,8 +2526,7 @@ app.use('/api', async (_req, _res, next) => {
           slotsByTeacher.set(subTid, arr);
         }
       } else if (mainTid) {
-        const mainRate = rateByTeacher.get(mainTid) ?? 0;
-        const amount = Math.round(hours * mainRate);
+        const amount = calcSlotAmount(mainTid, hours);
         const arr = slotsByTeacher.get(mainTid) ?? [];
         arr.push({
           id: Number(s.id),
@@ -2307,8 +2573,7 @@ app.use('/api', async (_req, _res, next) => {
             absentSlotsByTeacher.set(asstId, absArr);
           }
           if (subAsstId) {
-            const subRate = rateByTeacher.get(subAsstId) ?? 0;
-            const amount = Math.round(hours * subRate);
+            const amount = calcSlotAmount(subAsstId, hours);
             const arr = slotsByTeacher.get(subAsstId) ?? [];
             arr.push({
               id: Number(s.id),
@@ -2328,8 +2593,7 @@ app.use('/api', async (_req, _res, next) => {
             slotsByTeacher.set(subAsstId, arr);
           }
         } else if (asstId) {
-          const asstRate = rateByTeacher.get(asstId) ?? 0;
-          const amount = Math.round(hours * asstRate);
+          const amount = calcSlotAmount(asstId, hours);
           const arr = slotsByTeacher.get(asstId) ?? [];
           arr.push({
             id: Number(s.id),
@@ -2354,6 +2618,7 @@ app.use('/api', async (_req, _res, next) => {
     const payroll = teachersRes.rows.map((t) => {
       const tid = Number(t.id);
       const rate = Number(t.hourly_rate || 0);
+      const rateUnit = String(t.rate_unit || 'hour') === 'period' ? 'period' : 'hour';
       const tType = String(t.teacher_type || 'main') === 'assistant' ? 'assistant' : 'main';
       const teacherSlots = slotsByTeacher.get(tid) ?? [];
       const absentSlots = absentSlotsByTeacher.get(tid) ?? [];
@@ -2361,7 +2626,10 @@ app.use('/api', async (_req, _res, next) => {
       const totalHours = Number(teacherSlots.reduce((sum, item) => sum + item.hours, 0).toFixed(2));
       const substituteHours = Number(subSlots.reduce((sum, item) => sum + item.hours, 0).toFixed(2));
       const absentHours = Number(absentSlots.reduce((sum, item) => sum + item.hours, 0).toFixed(2));
-      const basePay = Math.round(totalHours * rate);
+      const basePay =
+        rateUnit === 'period'
+          ? Math.round(teacherSlots.length * rate)
+          : Math.round(totalHours * rate);
       const adj = adjMap.get(tid) ?? { bonus: 0, deduction: 0, note: '' };
       const netPay = Math.max(0, Math.round(basePay + adj.bonus - adj.deduction));
 
@@ -2371,6 +2639,7 @@ app.use('/api', async (_req, _res, next) => {
         teacherType: tType,
         nationality: String(t.nationality),
         hourlyRate: rate,
+        rateUnit,
         sessionCount: teacherSlots.length,
         totalHours,
         substituteSessionCount: subSlots.length,

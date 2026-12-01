@@ -2982,7 +2982,7 @@ export function TimetablePage({
                           })
                           .map((t) => ({
                             value: String(t.id),
-                            label: `${t.full_name} (${t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'}) · ${t.hourly_rate.toLocaleString('vi-VN')} đ/giờ`,
+                            label: `${t.full_name} (${t.teacher_type === 'assistant' ? 'Trợ giảng' : 'GVNN'}) · ${t.hourly_rate.toLocaleString('vi-VN')} đ/${t.rate_unit === 'period' ? 'tiết' : 'giờ'}`,
                             searchText: `${t.full_name} ${t.teacher_type === 'assistant' ? 'tro giang ta' : 'gvnn giao vien'} ${t.nationality || ''}`,
                           })),
                       ]}

@@ -36,6 +36,7 @@ export interface ClassItem {
 }
 
 export type TeacherType = 'main' | 'assistant';
+export type RateUnit = 'hour' | 'period';
 
 export interface Teacher {
   id: number;
@@ -43,6 +44,7 @@ export interface Teacher {
   teacher_type?: TeacherType;
   nationality: string;
   hourly_rate: number;
+  rate_unit?: RateUnit;
   passport_number: string;
   visa_number: string;
   visa_expiry: string | null;
@@ -131,6 +133,7 @@ export interface PayrollRow {
   teacherType: TeacherType;
   nationality: string;
   hourlyRate: number;
+  rateUnit?: RateUnit;
   sessionCount: number;
   totalHours: number;
   substituteSessionCount?: number;

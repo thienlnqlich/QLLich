@@ -93,6 +93,7 @@ export async function initDatabase(): Promise<void> {
       teacher_type TEXT NOT NULL DEFAULT 'main' CHECK(teacher_type IN ('main', 'assistant')),
       nationality TEXT NOT NULL DEFAULT '',
       hourly_rate REAL NOT NULL DEFAULT 0,
+      rate_unit TEXT NOT NULL DEFAULT 'hour' CHECK(rate_unit IN ('hour', 'period')),
       passport_number TEXT NOT NULL DEFAULT '',
       visa_number TEXT NOT NULL DEFAULT '',
       visa_expiry TEXT,
@@ -184,6 +185,11 @@ export async function initDatabase(): Promise<void> {
   if (!existingTeacherCols.has('teacher_type')) {
     await db.execute(
       `ALTER TABLE teachers ADD COLUMN teacher_type TEXT NOT NULL DEFAULT 'main' CHECK(teacher_type IN ('main', 'assistant'))`
+    );
+  }
+  if (!existingTeacherCols.has('rate_unit')) {
+    await db.execute(
+      `ALTER TABLE teachers ADD COLUMN rate_unit TEXT NOT NULL DEFAULT 'hour' CHECK(rate_unit IN ('hour', 'period'))`
     );
   }
 

@@ -1,8 +1,19 @@
 import { useState, type FormEvent } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileSpreadsheet,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { apiFetch, formatVnd, getDaysRemaining } from '../lib/api';
 import { SearchableSelect } from '../components/SearchableSelect';
-import type { Teacher, TeacherType, UserRole } from '../types';
+import { TeacherExcelImportModal } from '../components/TeacherExcelImportModal';
+import type { RateUnit, Teacher, TeacherType, UserRole } from '../types';
 
 interface TeachersPageProps {
   teachers: Teacher[];
@@ -24,7 +35,10 @@ export function TeachersPage({
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'main' | 'assistant' | 'expiring' | 'active'>('all');
   const [modalOpen, setModalOpen] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [editing, setEditing] = useState<Teacher | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [listError, setListError] = useState('');
@@ -33,6 +47,7 @@ export function TeachersPage({
   const [teacherType, setTeacherType] = useState<TeacherType>('main');
   const [nationality, setNationality] = useState('');
   const [hourlyRate, setHourlyRate] = useState('500000');
+  const [rateUnit, setRateUnit] = useState<RateUnit>('hour');
   const [passportNumber, setPassportNumber] = useState('');
   const [visaNumber, setVisaNumber] = useState('');
   const [visaExpiry, setVisaExpiry] = useState('');
@@ -49,8 +64,9 @@ export function TeachersPage({
     setEditing(null);
     setFullName('');
     setTeacherType(defaultType);
-    setNationality(defaultType === 'assistant' ? 'Việt Nam' : 'United Kingdom');
+    setNationality('');
     setHourlyRate(defaultType === 'assistant' ? '120000' : '500000');
+    setRateUnit('hour');
     setPassportNumber('');
     setVisaNumber('');
     setVisaExpiry('');
@@ -70,6 +86,7 @@ export function TeachersPage({
     setTeacherType(t.teacher_type === 'assistant' ? 'assistant' : 'main');
     setNationality(t.nationality);
     setHourlyRate(String(t.hourly_rate));
+    setRateUnit(t.rate_unit === 'period' ? 'period' : 'hour');
     setPassportNumber(t.passport_number);
     setVisaNumber(t.visa_number);
     setVisaExpiry(t.visa_expiry || '');
@@ -93,6 +110,7 @@ export function TeachersPage({
         teacherType,
         nationality,
         hourlyRate: Number(hourlyRate || 0),
+        rateUnit,
         passportNumber,
         visaNumber,
         visaExpiry: visaExpiry || null,
@@ -142,6 +160,7 @@ export function TeachersPage({
 
   const handleDelete = async (id: number) => {
     setListError('');
+    setConfirmDeleteId(null);
     setSelectedIds((prev) => prev.filter((x) => x !== id));
     onRemoveTeachers?.([id]);
     try {
@@ -156,6 +175,7 @@ export function TeachersPage({
   const handleBulkDelete = async () => {
     if (selectedIds.length === 0) return;
     setListError('');
+    setConfirmBulkDelete(false);
     setBulkDeleting(true);
     const idsToDelete = [...selectedIds];
     setSelectedIds([]);
@@ -257,6 +277,14 @@ export function TeachersPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Nhập Excel (GV &amp; TG)
+          </button>
+          <button
+            type="button"
             onClick={() => openAdd('assistant')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap"
           >
@@ -345,29 +373,53 @@ export function TeachersPage({
       {canDelete && selectedFilteredCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5">
           <span className="text-xs font-semibold text-red-900">
-            Đã chọn {selectedFilteredCount} nhân sự (GV chính / Trợ giảng)
+            Đã chọn {selectedFilteredCount} nhân sự — Lưu ý: xóa sẽ xóa luôn toàn bộ các tiết thời khóa biểu đã phân công cho những người này
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setSelectedIds([])}
+              onClick={() => {
+                setSelectedIds([]);
+                setConfirmBulkDelete(false);
+              }}
               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
             >
               Bỏ chọn
             </button>
-            <button
-              type="button"
-              disabled={bulkDeleting}
-              onClick={handleBulkDelete}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-            >
-              {bulkDeleting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
+            {confirmBulkDelete ? (
+              <>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={handleBulkDelete}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                >
+                  {bulkDeleting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Xác nhận xóa {selectedIds.length} nhân sự &amp; TKB liên quan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDelete(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setConfirmBulkDelete(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
                 <Trash2 className="h-3.5 w-3.5" />
-              )}
-              Xóa nhanh {selectedIds.length} nhân sự
-            </button>
+                Xóa {selectedIds.length} nhân sự
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -392,7 +444,7 @@ export function TeachersPage({
                 <th className="px-4 py-3 font-semibold">Giáo viên / Trợ giảng</th>
                 <th className="px-4 py-3 font-semibold">Vai trò</th>
                 <th className="px-4 py-3 font-semibold">Quốc tịch</th>
-                <th className="px-4 py-3 text-right font-semibold">Đơn giá / giờ</th>
+                <th className="px-4 py-3 text-right font-semibold">Đơn giá</th>
                 <th className="px-4 py-3 font-semibold">Hạn Visa</th>
                 <th className="px-4 py-3 font-semibold">Hạn Giấy phép lao động</th>
                 <th className="px-4 py-3 font-semibold">Trạng thái</th>
@@ -439,8 +491,11 @@ export function TeachersPage({
                       )}
                     </td>
                     <td className="px-4 py-3 text-slate-700">{t.nationality || '—'}</td>
-                    <td className="px-4 py-3 text-right font-mono-num font-semibold text-slate-900">
+                    <td className="px-4 py-3 text-right font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                       {formatVnd(t.hourly_rate)}
+                      <span className="text-xs font-normal text-slate-500">
+                        /{t.rate_unit === 'period' ? 'tiết' : 'giờ'}
+                      </span>
                     </td>
                     <td className="px-4 py-3">
                       {isAssistant && !t.visa_expiry && !t.visa_number ? (
@@ -480,14 +535,34 @@ export function TeachersPage({
                           <Pencil className="h-4 w-4" />
                         </button>
                         {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(t.id)}
-                            title={isAssistant ? 'Xóa nhanh trợ giảng' : 'Xóa nhanh giáo viên'}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          confirmDeleteId === t.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(t.id)}
+                                title="Xóa nhân sự và toàn bộ thời khóa biểu đã phân công"
+                                className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+                              >
+                                Xóa + TKB
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-lg border border-slate-200 px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(t.id)}
+                              title="Xóa nhân sự (xóa luôn TKB đã phân công)"
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )
                         )}
                       </div>
                     </td>
@@ -589,21 +664,33 @@ export function TeachersPage({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">Quốc tịch *</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Quốc tịch</label>
                   <input
                     type="text"
-                    required
                     value={nationality}
                     onChange={(e) => setNationality(e.target.value)}
-                    placeholder={teacherType === 'assistant' ? 'VD: Việt Nam' : 'VD: United Kingdom, USA, Australia...'}
+                    placeholder={teacherType === 'assistant' ? 'VD: Việt Nam (có thể để trống)' : 'VD: United Kingdom, USA... (có thể để trống)'}
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">Đơn giá / giờ (VNĐ) *</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">Hình thức tính lương *</label>
+                  <select
+                    value={rateUnit}
+                    onChange={(e) => setRateUnit(e.target.value as RateUnit)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  >
+                    <option value="hour">Số tiền 1 giờ</option>
+                    <option value="period">Số tiền 1 tiết</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    {rateUnit === 'period' ? 'Số tiền 1 tiết (VNĐ) *' : 'Số tiền 1 giờ (VNĐ) *'}
+                  </label>
                   <input
                     type="number"
                     required
@@ -732,6 +819,13 @@ export function TeachersPage({
           </div>
         </div>
       )}
+      <TeacherExcelImportModal
+        open={excelImportOpen}
+        onClose={() => setExcelImportOpen(false)}
+        onSuccess={() => {
+          void onRefresh();
+        }}
+      />
     </div>
   );
 }

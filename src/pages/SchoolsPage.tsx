@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, getSafeExternalUrl } from '../lib/api';
 import { MapPicker } from '../components/MapPicker';
+import { SchoolExcelImportModal } from '../components/SchoolExcelImportModal';
 import type { ClassItem, School, UserRole } from '../types';
 
 interface SchoolsPageProps {
@@ -24,7 +25,7 @@ interface SchoolsPageProps {
   onRefresh: () => void;
   onUpsertSchool?: (school: School) => void;
   onUpsertClass?: (cls: ClassItem) => void;
-  onRemoveSchools?: (ids: number[]) => void;
+  onRemoveSchools?: (ids: number[], deletedTeacherIds?: number[]) => void;
   onRemoveClasses?: (ids: number[]) => void;
   onOpenPdfImport: () => void;
   onOpenSchoolSchedule?: (schoolId: number) => void;
@@ -48,8 +49,10 @@ export function SchoolsPage({
 
   const [selectedSchoolId, setSelectedSchoolId] = useState<number | null>(schools[0]?.id ?? null);
   const [schoolModalOpen, setSchoolModalOpen] = useState(false);
+  const [schoolExcelOpen, setSchoolExcelOpen] = useState(false);
   const [editingSchool, setEditingSchool] = useState<School | null>(null);
   const [confirmDeleteSchoolId, setConfirmDeleteSchoolId] = useState<number | null>(null);
+  const [confirmBulkDeleteSchools, setConfirmBulkDeleteSchools] = useState(false);
 
   // Bulk delete state for schools & classes
   const [selectedSchoolIds, setSelectedSchoolIds] = useState<number[]>([]);
@@ -150,7 +153,12 @@ export function SchoolsPage({
     if (selectedSchoolId === id) setSelectedSchoolId(null);
     onRemoveSchools?.([id]);
     try {
-      await apiFetch(`/api/schools/${id}`, { method: 'DELETE' });
+      const res = await apiFetch<{ ok: boolean; deletedTeacherIds?: number[] }>(`/api/schools/${id}`, {
+        method: 'DELETE',
+      });
+      if (res.deletedTeacherIds && res.deletedTeacherIds.length > 0) {
+        onRemoveSchools?.([id], res.deletedTeacherIds);
+      }
       void onRefresh();
     } catch (err) {
       setSchoolListError(err instanceof Error ? err.message : 'Không thể xóa trường.');
@@ -161,6 +169,7 @@ export function SchoolsPage({
   const handleBulkDeleteSchools = async () => {
     if (selectedSchoolIds.length === 0) return;
     setSchoolListError('');
+    setConfirmBulkDeleteSchools(false);
     setBulkDeletingSchools(true);
     const idsToDelete = [...selectedSchoolIds];
     setSelectedSchoolIds([]);
@@ -169,10 +178,13 @@ export function SchoolsPage({
     }
     onRemoveSchools?.(idsToDelete);
     try {
-      await apiFetch('/api/schools/bulk-delete', {
+      const res = await apiFetch<{ ok: boolean; deletedTeacherIds?: number[] }>('/api/schools/bulk-delete', {
         method: 'POST',
         body: JSON.stringify({ ids: idsToDelete }),
       });
+      if (res.deletedTeacherIds && res.deletedTeacherIds.length > 0) {
+        onRemoveSchools?.(idsToDelete, res.deletedTeacherIds);
+      }
       void onRefresh();
     } catch (err) {
       setSchoolListError(err instanceof Error ? err.message : 'Không thể xóa hàng loạt trường.');
@@ -323,14 +335,24 @@ export function SchoolsPage({
             Nhập Trường &amp; TKB (PDF / Word / Excel)
           </button>
           {canEditSchools && (
-            <button
-              type="button"
-              onClick={openAddSchool}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
-            >
-              <Plus className="h-4 w-4" />
-              Thêm mới trường
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setSchoolExcelOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Thêm Trường (Excel)
+              </button>
+              <button
+                type="button"
+                onClick={openAddSchool}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+              >
+                <Plus className="h-4 w-4" />
+                Thêm mới trường
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -339,30 +361,60 @@ export function SchoolsPage({
         {/* Schools List */}
         <div className="space-y-3 lg:col-span-5">
           {canDeleteSchool && schools.length > 0 && (
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-2.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={allSchoolsSelected}
-                  onChange={toggleAllSchools}
-                  className="rounded border-slate-300 text-teal-700"
-                />
-                <span>Chọn tất cả trường ({schools.length})</span>
-              </label>
-              {selectedSchoolIds.length > 0 && (
-                <button
-                  type="button"
-                  disabled={bulkDeletingSchools}
-                  onClick={handleBulkDeleteSchools}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  {bulkDeletingSchools ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={allSchoolsSelected}
+                    onChange={() => {
+                      toggleAllSchools();
+                      setConfirmBulkDeleteSchools(false);
+                    }}
+                    className="rounded border-slate-300 text-teal-700"
+                  />
+                  <span>Chọn tất cả trường ({schools.length})</span>
+                </label>
+                {selectedSchoolIds.length > 0 && !confirmBulkDeleteSchools && (
+                  <button
+                    type="button"
+                    disabled={bulkDeletingSchools}
+                    onClick={() => setConfirmBulkDeleteSchools(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                  >
                     <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                  Xóa nhanh {selectedSchoolIds.length} trường
-                </button>
+                    Xóa {selectedSchoolIds.length} trường
+                  </button>
+                )}
+              </div>
+              {selectedSchoolIds.length > 0 && confirmBulkDeleteSchools && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-900 space-y-2">
+                  <div>
+                    Xóa <strong>{selectedSchoolIds.length} trường</strong> sẽ xóa toàn bộ lớp học, thời khóa biểu và giáo viên/trợ giảng đã phân công cho các trường đó!
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bulkDeletingSchools}
+                      onClick={handleBulkDeleteSchools}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3 py-1 font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                    >
+                      {bulkDeletingSchools ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      Xác nhận xóa tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkDeleteSchools(false)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -442,9 +494,10 @@ export function SchoolsPage({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteSchool(s.id)}
-                                className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                                title="Xóa trường, toàn bộ TKB và giáo viên đã phân công cho trường này"
+                                className="rounded-lg bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
                               >
-                                Xóa ngay
+                                Xóa + TKB + GV
                               </button>
                               <button
                                 type="button"
@@ -458,7 +511,7 @@ export function SchoolsPage({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteSchoolId(s.id)}
-                              title="Xóa trường"
+                              title="Xóa trường (xóa luôn TKB và GV đã phân công)"
                               className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -823,6 +876,14 @@ export function SchoolsPage({
           </div>
         </div>
       )}
+      <SchoolExcelImportModal
+        open={schoolExcelOpen}
+        existingSchools={schools}
+        onClose={() => setSchoolExcelOpen(false)}
+        onSuccess={() => {
+          void onRefresh();
+        }}
+      />
     </div>
   );
 }

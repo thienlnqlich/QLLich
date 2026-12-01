@@ -137,8 +137,9 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
       'Quoc tich',
       'So tiet',
       'Tong gio thuc te',
-      'Don gia/gio (VND)',
-      'Tien gio day (VND)',
+      'Don gia (VND)',
+      'Don vi tinh',
+      'Tien giang day (VND)',
       'Bonus (VND)',
       'Khau tru (VND)',
       'THUC NHAN (VND)',
@@ -151,6 +152,7 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
       r.sessionCount,
       r.totalHours.toFixed(2),
       r.hourlyRate,
+      `"${r.rateUnit === 'period' ? '1 tiet' : '1 gio'}"`,
       r.basePay,
       r.bonus,
       r.deduction,
@@ -241,9 +243,9 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
     <h1>PHIẾU THANH TOÁN GIỜ DẠY</h1>
     <div class="period">Kỳ: ${escapeHtml(formatDateVi(startDate))} – ${escapeHtml(formatDateVi(endDate))}</div>
     <div class="meta">
-      <strong>${escapeHtml(roleLabelText)}:</strong> ${escapeHtml(slipRow.fullName)} (${escapeHtml(slipRow.nationality)})
+      <strong>${escapeHtml(roleLabelText)}:</strong> ${escapeHtml(slipRow.fullName)} (${escapeHtml(slipRow.nationality || 'Chưa rõ')})
       &nbsp;&middot;&nbsp;
-      <strong>Đơn giá:</strong> ${escapeHtml(formatVnd(slipRow.hourlyRate))}/giờ
+      <strong>Đơn giá:</strong> ${escapeHtml(formatVnd(slipRow.hourlyRate))}/${slipRow.rateUnit === 'period' ? 'tiết' : 'giờ'}
     </div>
     <table>
       <thead>
@@ -453,7 +455,9 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
                 </span>
                 <span className="mx-2 text-slate-400">·</span>
                 <span className="font-bold text-slate-900">Đơn giá:</span>{' '}
-                <span className="font-mono-num">{formatVnd(slipRow.hourlyRate)}/giờ</span>
+                <span className="font-mono-num">
+                  {formatVnd(slipRow.hourlyRate)}/{slipRow.rateUnit === 'period' ? 'tiết' : 'giờ'}
+                </span>
               </div>
 
               <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
@@ -713,7 +717,7 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
                     <th className="px-4 py-3 font-semibold">Giáo viên / Trợ giảng</th>
                     <th className="px-3 py-3 text-right font-semibold">Số buổi</th>
                     <th className="px-3 py-3 text-right font-semibold">Tổng giờ</th>
-                    <th className="px-3 py-3 text-right font-semibold">Đơn giá/giờ</th>
+                    <th className="px-3 py-3 text-right font-semibold">Đơn giá</th>
                     <th className="px-3 py-3 text-right font-semibold">Tiền giờ dạy</th>
                     <th className="px-3 py-3 text-right font-semibold">Bonus</th>
                     <th className="px-3 py-3 text-right font-semibold">Khấu trừ</th>
@@ -784,8 +788,11 @@ export function PayrollPage({ userRole }: PayrollPageProps) {
                             <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-900">
                               {r.totalHours.toFixed(2)}
                             </td>
-                            <td className="px-3 py-3 text-right font-mono-num text-slate-600">
+                            <td className="px-3 py-3 text-right font-mono-num text-slate-600 whitespace-nowrap">
                               {formatVnd(r.hourlyRate)}
+                              <span className="text-xs text-slate-400">
+                                /{r.rateUnit === 'period' ? 'tiết' : 'giờ'}
+                              </span>
                             </td>
                             <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-900">
                               {formatVnd(r.basePay)}

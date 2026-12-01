@@ -365,10 +365,14 @@ export default function App() {
                   return next;
                 });
               }}
-              onRemoveSchools={(ids) => {
+              onRemoveSchools={(ids, deletedTeacherIds) => {
                 const idSet = new Set(ids);
                 setSchools((prev) => prev.filter((s) => !idSet.has(s.id)));
                 setClasses((prev) => prev.filter((c) => !idSet.has(c.school_id)));
+                if (deletedTeacherIds && deletedTeacherIds.length > 0) {
+                  const tSet = new Set(deletedTeacherIds);
+                  setTeachers((prev) => prev.filter((t) => !tSet.has(t.id)));
+                }
               }}
               onRemoveClasses={(ids) => {
                 const idSet = new Set(ids);
